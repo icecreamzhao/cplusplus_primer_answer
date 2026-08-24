@@ -1,2 +1,9 @@
 build/
 .DS_Store
+*.log
+book*.pdf
+*.aux
+_minted-book/
+_minted-book-a6/
+*.listing
+*.toc

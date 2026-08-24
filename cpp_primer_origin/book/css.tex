@@ -1,0 +1,314 @@
+% ============================================================
+% css.tex — C++ Primer 双语翻译项目的样式文件 (preamble)
+%
+% 入口: book.tex (A4) / book-a6.tex (A6)
+% 在入口文件中通过 \def\TARGETPAPER{a4} 或 {a6} 选择纸张
+% ============================================================
+
+% ---- 纸张开关 ----
+% book 类只支持 10/11/12pt, A6 的 9pt 由下方 scrextend 实现
+\ifdefined\TARGETPAPER
+  \def\cpppaosix{a6}
+  \ifx\TARGETPAPER\cpppaosix
+    \documentclass[10pt,UTF8]{book}          % A6: 基础字号 10pt
+  \else
+    \documentclass[11pt,a4paper,UTF8]{book}  % A4: 正文 11pt
+  \fi
+\else
+  \documentclass[11pt,a4paper,UTF8]{book}    % 默认 A4
+\fi
+
+% A6 尺寸下用 9pt 正文, 由 scrextend 实现 (book 类本身不支持 9pt)
+\ifx\TARGETPAPER\cpppaosix
+  \usepackage[fontsize=9pt]{scrextend}
+\fi
+
+% 脚注不跨页拆分 (防止一条脚注被拆到两页)
+\interfootnotelinepenalty=10000
+
+% ---- 基础排版宏包 ----
+\usepackage{textcomp}    % 提供 \textdegree 等文本符号
+\usepackage{microtype}   % 微排版优化: 字距/断词微调, 提升可读性
+
+% ---- 字体 ----
+\usepackage{fontspec}    % XeLaTeX 字体设置宏包
+\setmainfont{DejaVu Sans Mono}  % 英文正文字体 (等宽, 便于阅读代码/音标)
+
+\usepackage{ctex}        % 中文排版包 (自动处理中文断行/标点/字号)
+% xeCJK: 中文伪粗体/伪斜体支持 (由 ctex 引入, 此处显式开启选项)
+\usepackage[AutoFakeBold=true, AutoFakeSlant=true]{xeCJK}
+
+% 中文字体: Noto Serif CJK SC (思源宋体)
+% 查看系统可用中文字体: fc-list :lang=zh
+\setCJKmainfont{Noto Serif CJK SC} % "SC" = 简体中文
+
+% 禁用英文单词断行 (hyphenation), 避免出现连字符断词
+\usepackage[none]{hyphenat}
+
+% ---- 图片 ----
+\usepackage{graphicx}    % 插图支持 (\includegraphics)
+
+% ---- 超链接 / PDF 书签 ----
+\usepackage{hyperref}    % 制作 PDF 目录与超链接
+\hypersetup{
+  colorlinks=true,       % 彩色链接 (而非红框)
+  linkcolor=blue,        % 内部链接 (目录/引用)
+  filecolor=blue,        % 文件链接
+  urlcolor=blue,         % URL
+  citecolor=cyan,        % 引用
+  pdfstartview=Fit,      % 打开 PDF 时适应窗口
+  breaklinks=true        % 长链接允许换行
+}
+
+% ---- 多文件组织 ----
+\usepackage{subfiles}    % 支持 \subfile{...} 按章节拆分文件
+
+% ---- 页面尺寸与页边距 ----
+\usepackage{geometry}
+\ifx\TARGETPAPER\cpppaosix
+    \geometry{a6paper,left=1.2cm,right=1.2cm,top=1.2cm,bottom=1.2cm} % A6 小册子
+\else
+    \geometry{a4paper,left=2.5cm,right=2cm,top=2.54cm,bottom=2.54cm} % A4 书籍
+\fi
+
+\usepackage{url}         % URL 排版 (\url{...})
+
+% ---- 列表 ----
+\usepackage{enumitem}    % 列表间距控制
+\setenumerate{nosep}     % enumerate/itemize/description 去掉项间多余间距
+\setitemize{nosep}
+\setdescription{nosep}
+
+% 中文段落首行缩进
+\usepackage{indentfirst}
+
+% ---- 颜色 / 背景 ----
+\usepackage[usenames,dvipsnames,svgnames,x11names]{xcolor} % 颜色 (含 \colorbox 荧光笔)
+\usepackage{wallpaper}   % 封面整页图片 (\ThisCenterWallPaper)
+
+% ---- 彩色文本框 (tcolorbox) ----
+\usepackage[most]{tcolorbox}
+\tcbuselibrary{breakable, minted, skins}
+
+% ---- 代码展示 ----
+% minted 需要安装 Pygments: pip install Pygments
+
+% shell 环境: 终端命令展示 (灰色底, 无语法高亮)
+\definecolor{bashcodebg}{rgb}{0.85,0.85,0.85}
+\newtcblisting{shell}{
+  listing engine=minted,
+  minted language=text,   % 用 text 语言即无语法高亮
+  minted options={autogobble,linenos,breaklines},
+  listing only,
+  size=title,
+  arc=0.3mm,
+  breakable,
+  enhanced jigsaw,
+  colframe=black!50!white,
+  boxrule=0.5mm,
+  colback=bashcodebg,
+  coltext=Black,
+  minted options={linenos=false,texcl=true},
+}
+
+% cpp 环境: C++ 代码展示 (浅蓝底, 左侧色条)
+\newtcblisting{cpp}{
+  listing engine=minted,
+  minted language=c++,
+  minted options={autogobble,linenos,breaklines},
+  listing only,
+  size=title,
+  arc=0.5mm,
+  breakable,
+  enhanced jigsaw,
+  colframe=black!7!white,
+  boxrule=0.5mm,
+  colback=blue!3!white,
+  coltext=Black,
+  left=6.5mm,enhanced,
+  overlay={\begin{tcbclipinterior}\fill[black!5] (frame.south west)
+    rectangle ([xshift=5mm]frame.north west);\end{tcbclipinterior}}
+}
+
+\usepackage{tikz}        % 绘图 (tcolorbox overlay 依赖)
+
+% ---- PDF 书签深度 ----
+\usepackage[depth=3]{bookmark}
+\setcounter{secnumdepth}{3}   % 编号深度: 到 subsubsection
+\setcounter{tocdepth}{4}      % 目录深度: 到 paragraph
+\hypersetup{bookmarksdepth=4}
+
+% 去除 minted 代码块中特殊字符的红框
+\AtBeginEnvironment{minted}{\dontdofcolorbox}
+\def\dontdofcolorbox{\renewcommand\fcolorbox[4][]{##4}}
+
+\ExplSyntaxOn   % 启用 LaTeX3 语法 (NewDocumentCommand 等)
+
+% ---- minted 全局设置 ----
+\setminted { obeytabs, tabsize=2, breaklines=true, fontsize=\footnotesize}
+
+% ============================================================
+% 自定义命令
+% ============================================================
+
+% \filename{名字} — 展示文件名 (斜体, 上下留白)
+\NewDocumentCommand { \filename } { m }
+{ \noindent  \medskip \textit { #1 } \vspace*{ -1ex } \nopagebreak[4] }
+
+% \mySamllsection{标题} — 小标题, 出现在目录 (paragraph 级)
+\NewDocumentCommand { \mySamllsection } { m }
+{\vspace{ 0.2cm } \noindent \textbf { #1 } \vspace*{ 0.05cm } \nopagebreak[4]
+ \addcontentsline{toc}{paragraph}{\hspace*{1.2cm}{#1}}
+}
+
+% \mySamllsectionNoContent{标题} — 小标题, 不进目录
+\NewDocumentCommand { \mySamllsectionNoContent } { m }
+{\vspace{ 0.2cm } \noindent \textbf { #1 } \vspace*{ 0.05cm } \nopagebreak[4]
+}
+
+% \mySamllsubsection{标题} — 小小标题, 出现在目录 (subparagraph 级)
+\NewDocumentCommand { \mySamllsubsection } { m }
+{\vspace{ 0.2cm } \noindent \textbf { #1 } \vspace*{ 0.05cm } \nopagebreak[4]
+ \addcontentsline{toc}{subparagraph}{\hspace*{2.0cm}{#1}}
+}
+
+% \myGraphic{宽度比例}{图片路径}{说明文字} — 居中插图 + 图注
+% 例: \myGraphic{0.8}{images/foo.png}{图 1: 示例}
+\NewDocumentCommand { \myGraphic } { mmm }
+{
+  \begin{center}
+    \includegraphics[width=#1\textwidth]{#2}\\
+    {#3}
+  \end{center}
+}
+
+% \inlcpp{代码} — 行内 C++ 代码 (minted 行内版)
+\NewDocumentCommand { \inlcpp }   { m }
+{ \mintinline { cpp } { #1 } }
+
+% python 环境 — Python 代码块
+\NewDocumentEnvironment { python } { }
+{ \VerbatimEnvironment
+    \begin { minted } [ linenos=true, frame=single ] { python } }
+{ \end   { minted } }
+
+% 提示框内部段落缩进 (2 字符宽度)
+\newcommand{\myBoxParagraphIndent}{\setlength{\parindent}{2\ccwd}}
+
+% myNotice{标题} — 蓝色提示框
+\NewDocumentEnvironment { myNotice } { m }
+{ %\hspace*{\fill} \\
+    \begin { tcolorbox } [ breakable,colback = blue!5!white, colframe=blue!55!black ,title={#1}] \myBoxParagraphIndent }
+{ \end   { tcolorbox } }
+
+% myTip{标题} — 绿色小贴士框
+\NewDocumentEnvironment { myTip } { m }
+{ %\hspace*{\fill} \\
+    \begin { tcolorbox } [ breakable,colback = green!5!white, colframe=green!45!black ,title={#1}] \myBoxParagraphIndent }
+{ \end   { tcolorbox } }
+
+% myWarning{标题} — 红色警告框
+\NewDocumentEnvironment { myWarning } { m }
+{ %\hspace*{\fill} \\
+    \begin { tcolorbox } [ breakable,colback=red!5!white,colframe=red!55!black,title={#1}] \myBoxParagraphIndent }
+{ \end   { tcolorbox } }
+
+% \mySubsubsection{编号}{标题} — 带编号的子子节标题 (不入目录)
+\NewDocumentCommand { \mySubsubsection } { mm }
+{
+  \subsubsection*{\zihao{3} {#1} \hspace{0.2cm}{#2}}
+  \addcontentsline{toc}{subsubsection}{{#1}\hspace{0.2cm}{#2}}
+}
+
+% \mySubsectionNoFile{编号}{标题} — 子节标题 (不进正文文件)
+\NewDocumentCommand { \mySubsectionNoFile } { mm }
+{
+  \subsection*{\zihao{3}{#1}\hspace{0.2cm}{#2}}
+  \addcontentsline{toc}{subsection}{{#1}\hspace{0.2cm}{#2}}
+}
+
+% \mySubsection{编号}{标题}{文件} — 子节标题 + 引入内容文件
+\NewDocumentCommand { \mySubsection } { mmm }
+{
+  \subsection*{\zihao{3}{#1}\hspace{0.2cm}{#2}}
+  \addcontentsline{toc}{subsection}{{#1}\hspace{0.2cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myChapterNoFile{编号}{标题} — 章节标题 (无内容文件)
+\NewDocumentCommand { \myChapterNoFile } { mm }
+{
+  \color{black}
+  \pagecolor{white}
+  \section*{\zihao{2}{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+}
+
+% \myChapterNoHeadImage{编号}{标题}{文件} — 章节标题 + 内容 (无装饰图)
+\NewDocumentCommand { \myChapterNoHeadImage } { mmm }
+{
+  \color{black}
+  \pagecolor{white}
+  \section*{\zihao{2}{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myChapter{编号}{标题}{文件} — 章节标题 + 内容 (标准用法)
+% 例: \myChapter{PREFACE 前言}{}{content/preface.tex}
+\NewDocumentCommand { \myChapter } { mmm }
+{
+  \color{black}
+  \pagecolor{white}
+  %\ThisULCornerWallPaper{1.0}{images/section-header.png}  % 章节装饰图(可选)
+  \section*{\zihao{2}{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myChapterNoContents{编号}{标题}{文件} — 章节标题 + 内容 (不进目录)
+% 适用于前言/附录等不希望出现在目录的章节
+\NewDocumentCommand { \myChapterNoContents } { mmm }
+{
+  \color{black}
+  \pagecolor{white}
+  %\ThisULCornerWallPaper{1.0}{images/section-header.png}
+  \section*{\zihao{2}{#1}\hspace{0.5cm}{#2}}
+  %\addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myPart{编号}{标题}{文件} — 部分标题 (一级结构)
+\NewDocumentCommand { \myPart } { mmm }
+{
+  %\ThisCenterWallPaper{1.15}{images/section-background.png}
+  \section*{\zihao{2}{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{part}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myPartGray{编号}{标题}{文件} — 灰色底的部标题 (篇章过渡页)
+\NewDocumentCommand { \myPartGray } { mmm }
+{
+  \pagecolor{gray}
+  \color{white}
+  \section*{\zihao{2}{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{part}{{#1}\hspace{0.5cm}{#2}}
+  \textbf{\subfile{{#3}}}
+}
+
+% \hl{文字} 或 \hl[颜色]{文字} — 荧光笔高亮 (默认黄色)
+% 例: \hl{word} / \hl[green]{word} / \hl[red!30]{word}
+\NewDocumentCommand { \hl } { O{yellow} m }
+{
+  \colorbox{#1}{#2}
+}
+
+% \vocab{单词}{释义} — 生词标注: 高亮 + 斜体 + 脚注释义
+% 例: \vocab{Countless}{/ˈkaʊntləs/ adj. 难以计数的}
+\NewDocumentCommand { \vocab } { m m }
+{
+  \textit{\hl{#1}}\footnote{#2}
+}
+
+\ExplSyntaxOff
