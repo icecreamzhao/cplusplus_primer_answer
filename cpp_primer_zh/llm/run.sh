@@ -1,0 +1,1 @@
+.venv/bin/python ocr_page.py 27
