@@ -27,6 +27,7 @@
 \interfootnotelinepenalty=10000
 
 % ---- 基础排版宏包 ----
+\usepackage{fontawesome5} % 或者使用 \usepackage{fontawesome}
 \usepackage{textcomp}    % 提供 \textdegree 等文本符号
 \usepackage{microtype}   % 微排版优化: 字距/断词微调, 提升可读性
 
@@ -37,6 +38,11 @@
 \usepackage{ctex}        % 中文排版包 (自动处理中文断行/标点/字号)
 % xeCJK: 中文伪粗体/伪斜体支持 (由 ctex 引入, 此处显式开启选项)
 \usepackage[AutoFakeBold=true, AutoFakeSlant=true]{xeCJK}
+
+\xeCJKsetup{
+    PunctStyle = kaiming,
+}
+\xeCJKsetcharclass{"3001}{"3002}{2}  % 顿号、句号设为全角
 
 % 中文字体: Noto Serif CJK SC (思源宋体)
 % 查看系统可用中文字体: fc-list :lang=zh
@@ -155,12 +161,21 @@
 \NewDocumentCommand { \filename } { m }
 { \noindent  \medskip \textit { #1 } \vspace*{ -1ex } \nopagebreak[4] }
 
+% 小标题 \mySmallTitle{一、安装步骤}
+\NewDocumentCommand { \mySmallTitle } { m }
+{
+  \vspace{0.3cm}
+  \noindent
+  {\bfseries #1}
+  \vspace{0.1cm}
+  \nopagebreak[4]
+}
+
 % \mySmallSection{标题} — 小标题, 出现在目录 (section 级)
 % 注意: 用 section 级而非 paragraph 级, 这样 etoc 章内目录才能收集到
 \NewDocumentCommand { \mySmallSection } { m }
-{\vspace{ 0.2cm } \noindent \textbf { #1 } \vspace*{ 0.05cm } \nopagebreak[4]
- \addcontentsline{toc}{section}{#1}
-}
+{\vspace{0.2cm} \noindent {\large\bfseries #1} \vspace*{0.05cm} \nopagebreak[4]
+ \addcontentsline{toc}{section}{#1}}
 
 % \mySamllsectionNoContent{标题} — 小标题, 不进目录
 \NewDocumentCommand { \mySamllsectionNoContent } { m }
@@ -208,11 +223,30 @@
     \begin { tcolorbox } [ breakable,colback = green!5!white, colframe=green!45!black ,title={#1}] \myBoxParagraphIndent }
 { \end   { tcolorbox } }
 
+% myCaution{标题} — 黄色注意框
+\NewDocumentEnvironment { myCaution } { m }
+{ %\hspace*{\fill} \\
+    \begin { tcolorbox } [ breakable,colback = yellow!5!white, colframe=yellow!55!black ,title={#1}] \myBoxParagraphIndent }
+{ \end   { tcolorbox } }
+
 % myWarning{标题} — 红色警告框
 \NewDocumentEnvironment { myWarning } { m }
 { %\hspace*{\fill} \\
     \begin { tcolorbox } [ breakable,colback=red!5!white,colframe=red!55!black,title={#1}] \myBoxParagraphIndent }
 { \end   { tcolorbox } }
+
+% ---- 习题提示框 ----
+\NewDocumentEnvironment { myExercise } { m }
+{
+  \begin{tcolorbox}[
+    breakable,
+    colback=orange!5!white,
+    colframe=orange!55!black,
+    title={\textbf{\faIcon{pencil-alt} \ #1}}   % 加个铅笔图标，更直观
+  ]
+  \myBoxParagraphIndent
+}
+{ \end{tcolorbox} }
 
 % \mySubsubsection{编号}{标题} — 带编号的子子节标题 (不入目录)
 \NewDocumentCommand { \mySubsubsection } { mm }
@@ -344,6 +378,9 @@
 % 章内目录标题: 重定义 \localcontentsname (默认等于 \contentsname)
 \renewcommand{\localcontentsname}{内容}
 
+% 章内目录标题已由 tcolorbox 的 title 提供, 禁用 etoc 自带的 \chapter*/\section* 标题
+% (book 类 \chapter* 自带巨大上下间距, 会把盒子撑出大段空白)
+\renewcommand{\etocetoclocaltocmaketitle}{}
 % 章内目录条目样式 (留白从紧, 避免撑大盒子)
 % chapter 级: 加粗, 无缩进
 \etocsetstyle{chapter}
