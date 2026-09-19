@@ -7,4 +7,4 @@ _minted-book/
 _minted-book-a6/
 *.listing
 *.toc
-.venv
+llm/
