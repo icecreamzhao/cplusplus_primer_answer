@@ -1,6 +1,6 @@
 #!/bin/bash
 # 编译 C++ Primer 双语书 — A4 和 A6 两个版本
-# 用法: ./build.sh [a4|a6|all] [--no-gate] [--serial] [--fmt-check]
+# 用法: ./build.sh [a4|a6|all] [--no-gate] [--serial] [--fmt-check] [--fresh]
 set -e
 cd "$(dirname "$0")"
 
@@ -13,18 +13,21 @@ MD_JOBS=(
     "md/preface.md:book/content/preface.gen.tex"
     "md/ch_01.intro.md:book/content/part0/ch_01.intro.gen.tex"
     "md/ch_01.md:book/content/part0/ch_01.gen.tex"
-    "md/ch_02.intro.md:book/content/part0/ch_02.intro.gen.tex"
-    "md/ch_02.md:book/content/part0/ch_02.gen.tex"
+    "md/part_01.md:book/content/part1/part_01.gen.tex"
+    "md/ch_02.intro.md:book/content/part1/ch_02.intro.gen.tex"
+    "md/ch_02.md:book/content/part1/ch_02.gen.tex"
 )
 
 GATE=1
 PARALLEL=1
 FMTCHECK=0
+FRESH=0
 for arg in "$@"; do
     case "$arg" in
         --no-gate) GATE=0 ;;
         --serial)  PARALLEL=0 ;;
         --fmt-check) FMTCHECK=1 ;;
+        --fresh)   FRESH=1 ;;
     esac
 done
 
@@ -34,6 +37,11 @@ gen_md() {
         src="${job%%:*}"
         out="${job##*:}"
         [ -f "$src" ] || continue
+        # 产物比源文件和转换器都新就跳过（pandoc 一遍 0.3-0.4s，六份也有一秒多）
+        if [ -f "$out" ] && [ "$out" -nt "$src" ] && [ "$out" -nt tools/md2tex.lua ] && [ "$out" -nt tools/build_md.sh ]; then
+            echo "=== 跳过 $out（源未变动）==="
+            continue
+        fi
         echo "=== 生成 $out ← $src ==="
         tools/build_md.sh "$src" "$out"
     done
@@ -42,14 +50,16 @@ gen_md() {
 build() {
     local target=$1
     echo "=== 编译 $target 版本 ==="
-    rm -f "$target.aux" "$target.log" "$target.toc" "$target.out"
-    # 多遍编译直到 .toc/.aux 稳定: etoc 局部目录、目录页数变化会连带页码整体平移，
-    # 固定两遍在「目录从 1 页变成 2 页」这种结构变化时会留下差 1 的页码。
-    local prev="" cur i
+    # 不再删除 .aux/.toc：保留上一次的交叉引用和目录，未改动的构建第 1 遍就收敛（省掉一整遍 ~20s）。
+    # 第 0 遍的指纹取自现有文件，所以「没变化 = 1 遍」「页面位移 = 多编一遍」都能自动判定。
+    local prev cur i
+    # --fresh：先删掉 .aux/.toc 从零编（页数可复现，代价是多一遍）
+    [ "$FRESH" = 1 ] && rm -f "$target.aux" "$target.toc" "$target.out"
+    prev=$(cat "$target.toc" "$target.aux" 2>/dev/null | md5sum)
     for i in 1 2 3 4; do
         xelatex -shell-escape -interaction=nonstopmode "$target.tex" >/dev/null 2>&1 || true
         cur=$(cat "$target.toc" "$target.aux" 2>/dev/null | md5sum)
-        [ "$i" -ge 2 ] && [ "$cur" = "$prev" ] && { echo "编译收敛: $i 遍"; break; }
+        [ "$cur" = "$prev" ] && { echo "编译收敛: $i 遍"; break; }
         prev=$cur
     done
     if [ "$GATE" = 1 ]; then
@@ -101,5 +111,5 @@ case "${1:-all}" in
             build book-a6
         fi
         ;;
-    *)    echo "用法: $0 [a4|a6|all] [--no-gate] [--serial] [--fmt-check]"; exit 1 ;;
+    *)    echo "用法: $0 [a4|a6|all] [--no-gate] [--serial] [--fmt-check] [--fresh]"; exit 1 ;;
 esac
