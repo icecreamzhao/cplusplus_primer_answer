@@ -1,0 +1,151 @@
+
+% book/cpp_primer_zh.tex：本文件是 C++ Primer 中文版的版式选择，文件名即书名。
+% 与 styles/core.tex 的分界：core 负责共享工程，本文件只放纸张、字体、列表、代码块、提示框与标题字号。
+% 换书时复制本文件到新书目录改值，core 不动；加载顺序为先本文件、后 core。
+% core 定义版式钩子时要读取这里，因此入口 book/css.tex 必须先装本文件。
+% 本文件只做版式选择：改纸张、字号、字体、列表、代码块、提示框配色与标题字号都在这里。
+% ---- 1. 纸张与基础字号 ----
+% \cpppaosix：A6 版式的标记值，供下面的 \ifx 判断排版档位。
+\def\cpppaosix{a6}
+
+% \ThemeDocumentClass：A6 用 10pt 书籍版式，A4 用 11pt；两个分支都整条包成宏。
+% \documentclass 的选项不能用宏传：LaTeX 按字面名字匹配，宏名会被当成未知选项静默忽略而退回 10pt 默认字号。
+% \ThemeScrextend：A6 用 scrextend 把 10pt 基准降到 9pt（book 类不支持 9pt 基准），A4 留空。
+% \ThemeGeometry：A6 四边页边距均为 1.2cm；A4 左右 2.5cm/2cm、上下 2.54cm。
+\ifx\TARGETPAPER\cpppaosix
+\def\ThemeDocumentClass{\documentclass[10pt,UTF8]{book}}
+\def\ThemeScrextend{\usepackage[fontsize=9pt]{scrextend}}
+\def\ThemeGeometry{\geometry{a6paper, left=1.2cm, right=1.2cm, top=1.2cm, bottom=1.2cm}}
+% \ThemeMinitocBegin / \ThemeMinitocEnd：A6 章内目录改用 minitocboxa6，边距与字号更小。
+\def\ThemeMinitocBegin{\begin{minitocboxa6}}
+\def\ThemeMinitocEnd{\end{minitocboxa6}}
+% \ThemeTableTweaks：A6 的 longtable 统一用 \scriptsize，并把 \tabcolsep 设为 2pt。
+\def\ThemeTableTweaks{\AtBeginEnvironment{longtable}{\scriptsize\setlength{\tabcolsep}{2pt}}}
+% \ThemeTocSpacing：A6 的 tocloft 章前距 5pt、节前距 3pt。
+\def\ThemeTocSpacing{\setlength{\cftbeforechapskip}{5pt}\setlength{\cftbeforesecskip}{3pt}}
+\else
+\def\ThemeDocumentClass{\documentclass[11pt,a4paper,UTF8]{book}}
+\def\ThemeScrextend{}
+\def\ThemeGeometry{\geometry{a4paper, left=2.5cm, right=2cm, top=2.54cm, bottom=2.54cm}}
+\fi
+
+% ---- 2. 字体 ----
+% \OpenMonoPath：OpenMono 是 Iosevka 衍生字体（OFL），随书放在 book/fonts/openmono/，不依赖系统安装；Path 相对主文件目录，A4/A6 两个入口通用。
+\def\OpenMonoPath{book/fonts/openmono/}
+% \OpenMonoOptions：按 *-Regular 等文件名规则加载 OpenMono，并关闭 -calt/-liga，保证 ->、::、<=、==、<> 逐字符原样显示。
+% 合字还会让 pdftotext 抽出的文本失真，破坏内容核对流程。
+\def\OpenMonoOptions{%
+  Path = \OpenMonoPath,%
+  Extension = .ttf,%
+  UprightFont = *-Regular,%
+  BoldFont = *-Bold,%
+  ItalicFont = *-Italic,%
+  BoldItalicFont = *-BoldItalic,%
+  RawFeature = {-calt;-liga},%
+}
+% \ThemeMainFont：正文与代码统一用 OpenMono；它不含汉字，中文由下面的 \ThemeCJKFont 提供。
+\def\ThemeMainFont{%
+  \setmainfont{OpenMono}[\OpenMonoOptions]%
+  \setmonofont{OpenMono}[\OpenMonoOptions]%
+}
+% \ThemeCJKFont：中文正文与 \CJKmonofont 用思源宋体；必须显式给 BoldFont，fontspec 不会自己找同族 Bold，否则会退化成 Regular 加 embolden=4 的伪粗，9pt 密排下笔画会糊。
+% 真 Bold 面在 fonts-noto-cjk 的 NotoSerifCJK-Bold.ttc；CJKmonofont 管代码块与 \inlcpp 里的中文，ctex 默认的 Fandol 仿宋会与正文宋体不同族，同一个句号两种长相。
+\def\ThemeCJKFont{%
+  \setCJKmainfont{Noto Serif CJK SC}[BoldFont={Noto Serif CJK SC Bold}]%
+  \setCJKmonofont{Noto Serif CJK SC}[BoldFont={Noto Serif CJK SC Bold}]%
+}
+% \ThemeCJKPunct：PunctStyle = kaiming，设置标点挤压风格。
+\def\ThemeCJKPunct{\xeCJKsetup{PunctStyle = kaiming}}
+
+% ---- 3. 段落与列表 ----
+% \ThemeListTweaks：只在 A6 收紧一级 itemize/enumerate 的缩进，否则窄版心里嵌套的长行内代码会溢出右边距。
+% 只作用一级：无级别限定时二级悬挂缩进会算成 0，标记会压住正文。
+\def\ThemeListTweaks{%
+  \ifx\TARGETPAPER\cpppaosix
+  \setlist[itemize,1]{leftmargin=1.1em}%
+  \setlist[enumerate,1]{leftmargin=1.3em}%
+\fi}
+
+% ---- 4. 代码块样式 ----
+% \ThemeMintedSetup：obeytabs 与 tabsize=2 保留源文件缩进，breaklines 允许长行换行，fontsize=\footnotesize 让代码统一小一号。
+\def\ThemeMintedSetup{\setminted{obeytabs, tabsize=2, breaklines=true, fontsize=\footnotesize}}
+
+% \ThemeCodeStyles：定义 shell 与 cpp 两个代码块，具体键值如下。
+\def\ThemeCodeStyles{%
+  % shell：原书命令行是裸等宽行，无框、无底色、无行号，左缩进 2em（left=2em、minted language=text）。
+  % 用 opacityback=0 而不是 colback=white，块落进灰底 sidebar 时才不会糊一块白色补丁。
+  \newtcblisting{shell}{%
+    listing engine=minted,
+    minted language=text,
+    minted options={autogobble, breaklines, linenos=false, texcl=true},
+    listing only,
+    breakable,
+    enhanced,
+    frame hidden,
+    boxrule=0pt,
+    arc=0pt,
+    opacityback=0,
+    coltext=Black,
+    left=2em,
+    right=0pt,
+    top=2pt,
+    bottom=2pt,
+    before skip=6pt,
+    after skip=6pt,
+  }%
+  % cpp：浅蓝底 blue!3!white，左侧灰条由 overlay 里的 tcbclipinterior 从 frame.south west 画到 xshift=5mm 的矩形。
+  % 同时开启 minted 行号，size=title、arc=0.5mm。
+  \newtcblisting{cpp}{%
+    listing engine=minted,
+    minted language=c++,
+    minted options={autogobble, linenos, breaklines},
+    listing only,
+    size=title,
+    arc=0.5mm,
+    breakable,
+    enhanced jigsaw,
+    colframe=black!7!white,
+    boxrule=0.5mm,
+    colback=blue!3!white,
+    coltext=Black,
+    left=6.5mm, enhanced,
+    overlay={
+      \begin{tcbclipinterior}\fill[black!5] (frame.south west)
+        rectangle ([xshift=5mm]frame.north west);
+    \end{tcbclipinterior}}
+  }%
+}
+
+% ---- 5. 提示框配色 ----
+% \ThemeExerciseIcon：\faIcon{pencil-alt} 后面的 \ 是控制空格，用法必须写 \ThemeExerciseIcon#1，中间不留源空格，否则标题整体右移一个字宽。
+\def\ThemeExerciseIcon{\faIcon{pencil-alt}\ }
+
+% \ThemeBoxStyles：注册 theme/notice、theme/tip、theme/caution、theme/warning、theme/exercise、theme/sidebar 六个 named style，只放键值表，环境壳在 core。
+% 必须注册成命名样式：pgfkeys 不会先把宏展开再按逗号切分，若用宏拼键值整串会被当成一个键名。
+\def\ThemeBoxStyles{%
+  \tcbset{theme/notice/.style={colback=blue!5!white, colframe=blue!55!black}}%
+  \tcbset{theme/tip/.style={colback=green!5!white, colframe=green!45!black}}%
+  \tcbset{theme/caution/.style={colback=yellow!5!white, colframe=yellow!55!black}}%
+  \tcbset{theme/warning/.style={colback=red!5!white, colframe=red!55!black}}%
+  \tcbset{theme/exercise/.style={colback=orange!5!white, colframe=orange!55!black}}%
+  % sidebar：灰底 black!7!white，titlerule=0.4pt（black!45!white），左右 6pt、上下 5pt、前后 8pt，arc=0pt、frame hidden。
+  \tcbset{theme/sidebar/.style={enhanced, frame hidden, boxrule=0pt, arc=0pt,
+      colback=black!7!white, colbacktitle=black!7!white, coltitle=black,
+      left=6pt, right=6pt, top=5pt, bottom=5pt, fonttitle=\normalsize,
+      titlerule=0.4pt, titlerule style={black!45!white}, toptitle=3pt, bottomtitle=3pt,
+  before skip=8pt, after skip=8pt}}%
+}
+
+% ---- 6. 标题字号 ----
+% \ThemeLevelTwoFont 用 \LARGE，\ThemeChapterTitleFont 与 \ThemeTocTitleFont 用 \zihao{2}，\ThemeSubsectionTitleFont 用 \zihao{3}。
+% \ThemeLevelThreeFont 用 \zihao{-3}（15pt），比 \ThemeLevelTwoFont 的 17.28pt 小一档。
+% 一律用相对字号而非绝对磅值，A4/A6 各自按基准字号等比缩放。
+\def\ThemeLevelTwoFont{\LARGE}
+\def\ThemeLevelThreeFont{\zihao{-3}\bfseries}
+% \ThemeLevelFourFont 用 \zihao{-4}（小四 12pt），比 \ThemeLevelThreeFont 的 15pt 小一档。
+\def\ThemeLevelFourFont{\zihao{-4}\bfseries}
+% \ThemeLevelFiveFont 用 11.5pt（中文号数里没有这一档，用 \fontsize 直接给），比正文 11pt 大、比 \ThemeLevelFourFont 的 12pt 小。
+\def\ThemeLevelFiveFont{\fontsize{11.5pt}{14pt}\selectfont\bfseries}
+\def\ThemeChapterTitleFont{\zihao{2}}
+\def\ThemeSubsectionTitleFont{\zihao{3}}
+\def\ThemeTocTitleFont{\zihao{2}}

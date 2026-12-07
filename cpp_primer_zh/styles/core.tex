@@ -1,0 +1,549 @@
+% 共享书核，跨书不变
+% 入口：book/css.tex -> 先装本书版式 book/<书名>.tex，再装本文件
+% 只放工程：宏包、自定义宏、环境、目录、表格
+% 纸张、字体、字号、配色、代码块外观在 book/<书名>.tex 中设置
+
+% ---- 1. 版式钩子默认值 ----
+\providecommand\ThemeDocumentClass{\documentclass[11pt,a4paper,UTF8]{book}}
+\providecommand\ThemeScrextend{}
+\providecommand\ThemeGeometry{\geometry{a4paper, left=2.5cm, right=2cm, top=2.54cm, bottom=2.54cm}}
+\providecommand\ThemeMainFont{}
+\providecommand\ThemeCJKPunct{}
+\providecommand\ThemeCJKFont{}
+\providecommand\ThemeListTweaks{}
+\providecommand\ThemeMintedSetup{}
+\providecommand\ThemeCodeStyles{}
+\providecommand\ThemeBoxStyles{}
+\providecommand\ThemeChapterTitleFont{\bfseries}
+\providecommand\ThemeSubsectionTitleFont{\bfseries}
+\providecommand\ThemeLevelTwoFont{\bfseries}
+\providecommand\ThemeLevelThreeFont{\bfseries}
+\providecommand\ThemeLevelFourFont{\bfseries}
+\providecommand\ThemeLevelFiveFont{\bfseries}
+\providecommand\ThemeTocTitleFont{\bfseries}
+\providecommand\ThemeExerciseIcon{}
+% 环境写在宏体里会让 tex-fmt 的缩进追踪失步（\begin 出现在宏参数中），故跳过这两行。
+% tex-fmt: off
+\providecommand\ThemeMinitocBegin{\begin{minitocbox}}
+\providecommand\ThemeMinitocEnd{\end{minitocbox}}
+% tex-fmt: on
+\providecommand\ThemeTableTweaks{}
+\providecommand\ThemeTocSpacing{}
+
+% ---- 2. 文档类与基础设置 ----
+% \documentclass 的选项不能用宏按字面传入：会被当成未知选项静默忽略，结果回落到 10pt。
+% \ThemeDocumentClass：把整条 \documentclass 包进钩子，再用钩子的默认值设置文档类与版式选项。
+\ThemeDocumentClass
+\ThemeScrextend
+
+% \interfootnotelinepenalty=5000：禁止脚注被拆分到不同的页面。
+\interfootnotelinepenalty=5000
+
+% ---- 3. 基础宏包 ----
+% \usepackage{fontawesome5}：Font Awesome 5 矢量图标。
+\usepackage{fontawesome5}
+% \usepackage{microtype}：调用 pdfTeX/LuaTeX/XeTeX 的微观排版能力，微调字符突出、字体扩张、词间距与字距（含连字控制）。
+% 对本项目的实际效果是改善两端对齐，减少行内大空隙或过度挤压。
+\usepackage{microtype}
+% \usepackage{fontspec}：XeLaTeX/LuaLaTeX 下按字体名或文件名直接调用系统 OpenType 字体，无需手写 .fd 字体定义文件，并支持上下标数字、连字控制、花体字母等高级特性。
+\usepackage{fontspec}
+
+% ---- 4. 字体与中文 ----
+% \ThemeMainFont：设置主字体（正文字体）和等宽字体（代码字体）。
+\ThemeMainFont
+
+% \usepackage{ctex}：在保留原有文档类（如 book）的前提下加载 CTeX 宏集，为文档提供中文排版支持。
+\usepackage{ctex}
+% \xeCJKsetup{AutoFakeSlant=true}：只开伪斜体，思源宋体没有真 Italic 面，斜体只能靠伪斜（slant=0.167）。
+% 伪粗体不开，中文加粗由 \ThemeCJKFont 指定真 Bold 面（embolden=4 的伪粗在 9pt 下会把笔画糊掉）。
+\xeCJKsetup{AutoFakeSlant=true}
+
+% \ThemeCJKPunct：给中文标点符号设置挤压风格。
+\ThemeCJKPunct
+% \xeCJKsetcharclass{"3001}{"3002}{2}：把 U+3001（、）和 U+3002（。）强制归入 xeCJK 的“全角右标点”（FullRight）字符类。
+\xeCJKsetcharclass{"3001}{"3002}{2}
+
+% \ThemeCJKFont：设置中文字体（正文字体）。
+\ThemeCJKFont
+
+% \usepackage[none]{hyphenat}：全局禁用自动断词（hyphenation），禁止 LaTeX 在行末用连字符拆词换行。
+\usepackage[none]{hyphenat}
+
+% ---- 5. 超链接与文档结构 ----
+% \usepackage{graphicx}：插入和处理外部图片的核心宏包。
+\usepackage{graphicx}
+
+% \usepackage{hyperref}：把交叉引用（目录、章节、图表、参考文献、URL 等）自动转换为 PDF 中的可点击超链接。
+\usepackage{hyperref}
+% \hypersetup：colorlinks=true，linkcolor、filecolor、urlcolor 为 blue，citecolor 为 cyan。
+% 同时设置 pdfstartview=Fit、breaklinks=true。
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  filecolor=blue,
+  urlcolor=blue,
+  citecolor=cyan,
+  pdfstartview=Fit,
+  breaklinks=true
+}
+
+% \usepackage{subfiles}：把大型文档拆分为多个子文件，并允许每个子文件单独编译（共享主文件的导言区设置）。
+\usepackage{subfiles}
+
+% \usepackage{geometry}：灵活设置页面尺寸、边距、页眉页脚位置等版面参数。
+\usepackage{geometry}
+\ThemeGeometry
+
+% ---- 6. 列表与段落 ----
+% \usepackage{enumitem}：精细控制 itemize、enumerate、description 三种列表环境的布局，包括编号格式、缩进、间距等。
+\usepackage{enumitem}
+% \setenumerate、\setitemize、\setdescription 均用 nosep 清零垂直间距；\ThemeListTweaks 是 A6 版收紧一级列表缩进的入口。
+\setenumerate{nosep}
+\setitemize{nosep}
+\ThemeListTweaks
+\setdescription{nosep}
+
+% \usepackage{indentfirst}：让章节标题后的第一段也首行缩进。
+\usepackage{indentfirst}
+
+% ---- 7. 颜色与背景 ----
+% \usepackage[dvipsnames,svgnames,x11names]{xcolor}：加载 xcolor 并一次性引入三套扩展命名颜色集。
+\usepackage[dvipsnames,svgnames,x11names]{xcolor}
+% \usepackage{wallpaper}：添加背景图片（壁纸），支持平铺、居中以及定位到页面四角等效果。
+\usepackage{wallpaper}
+
+% ---- 8. 提示框与代码块 ----
+% \usepackage[most]{tcolorbox}：most 选项一次装入常用扩展，提示框、习题框与代码块都靠它排版。
+\usepackage[most]{tcolorbox}
+% \tcbuselibrary{breakable, minted, skins}：breakable 允许盒子跨页，minted 提供 \newtcblisting 用 minted 排版代码，skins 提供 overlay 等外观能力。
+\tcbuselibrary{breakable, minted, skins}
+
+% \ThemeCodeStyles/\ThemeBoxStyles：theme/notice 等是 tcolorbox 的 named style，具体定义在 book/<书名>.tex 的 \tcbset{theme/xxx/.style={...}} 中。
+% 不把键值表交给宏展开，是因为 pgfkeys 不会先展开再按逗号切分，所以这里采用 named style。
+\ThemeCodeStyles
+\ThemeBoxStyles
+
+% \usepackage{tikz}：绘图宏包。
+\usepackage{tikz}
+
+% \usepackage[depth=3]{bookmark}：生成 PDF 书签；接下来的三个设置决定编号、目录和书签显示到哪一级。
+\usepackage[depth=3]{bookmark}
+% \setcounter{secnumdepth}{3}：编号到 subsubsection（1=章、2=节、3=小小节）。
+\setcounter{secnumdepth}{3}
+
+% \dontdofcolorbox：minted 会给每个字符套一层 \fcolorbox 红框；这里把 \fcolorbox 重写成只输出内容、不画框，从而去掉红框。
+% 这是 hack：##4 是因为写在宏定义里要双写 #。
+\AtBeginEnvironment{minted}{\dontdofcolorbox}
+\def\dontdofcolorbox{\renewcommand\fcolorbox[4][]{##4}}
+
+% 环境写在宏体里会让 tex-fmt 的缩进追踪失步（\begin 出现在宏参数中），故跳过这两行。
+% tex-fmt: off
+\ExplSyntaxOn
+
+% \ThemeMintedSetup：本书的 minted 外观配置入口，具体设置在 book/<书名>.tex 中完成。
+\ThemeMintedSetup
+
+% ---- 9. 自定义命令 ----
+% \filename{名字}：展示源码文件名，斜体、上方留白，并用 \nopagebreak 禁止在此断页；它不是标题，不进目录。
+\NewDocumentCommand{\filename}{m}
+{\noindent\medskip\textit{#1}\vspace*{-1ex}\nopagebreak[4]}
+
+% \myLevelTwo[引用 id]{标题}：对应书稿的 #，无编号小标题但进目录，登记为 section 级（etoc 章内目录只收集标准 section 级）。
+% 可选的第一个参数是引用用的 id，会写成 \label。
+% 字号和字重由 \ThemeLevelTwoFont 决定，core 不写死；\bfseries 是兜底。
+\NewDocumentCommand{\myLevelTwo}{o m}
+{
+  \vspace{0.6cm}\noindent{\ThemeLevelTwoFont\bfseries#2}\vspace*{0.15cm}\nopagebreak[4]
+  \addcontentsline{toc}{section}{#2}
+  \IfNoValueF{#1}{\phantomsection\label{#1}}
+}
+
+% \myLevelThree[引用 id]{标题}：对应书稿的 ##，无编号小标题，不进目录。
+% 可选的第一个参数是引用用的 id，会写成 \label。
+% 用 \vspace 加 \nopagebreak[4]，保证标题不落在页末被孤立。
+% 字号由 \ThemeLevelThreeFont 决定，core 只给加粗兜底。
+\NewDocumentCommand{\myLevelThree}{o m}
+{
+  \vspace{0.3cm}
+  \noindent
+  {\ThemeLevelThreeFont#2}
+  \vspace{0.1cm}
+  \nopagebreak[4]
+  \IfNoValueF{#1}{\phantomsection\label{#1}}
+}
+
+% \myLevelFour[引用 id]{标题}：对应书稿的 ###，样式同 \myLevelTwo，但不进目录（本书未使用）。
+% 可选的第一个参数是引用用的 id，会写成 \label。
+% 字号由 \ThemeLevelFourFont 决定，core 只给加粗兜底。
+\NewDocumentCommand{\myLevelFour}{o m}
+{
+  \vspace{0.2cm}\noindent{\ThemeLevelFourFont#2}\vspace*{0.05cm}\nopagebreak[4]
+  \IfNoValueF{#1}{\phantomsection\label{#1}}
+}
+
+% \myLevelFive[引用 id]{标题}：对应书稿的 ####，更小的标题，不登记目录（tocdepth=3，只到 subsubsection）。
+% 可选的第一个参数是引用用的 id，会写成 \label。
+% 字号由 \ThemeLevelFiveFont 决定，core 只给加粗兜底。
+\NewDocumentCommand{\myLevelFive}{o m}
+{
+  \vspace{0.2cm}\noindent{\ThemeLevelFiveFont#2}\vspace*{0.05cm}\nopagebreak[4]
+  \IfNoValueF{#1}{\phantomsection\label{#1}}
+}
+
+% \myGraphic{宽度比例}{图片路径}{说明}：居中插图，宽度 = 比例×版心宽；
+% \\ 换行后在下方给一行说明（说明本身不带“图 x-x”编号）。
+\NewDocumentCommand{\myGraphic}{mmm}
+{
+  \begin{center}
+    \includegraphics[width=#1\textwidth]{#2}\\
+    {#3}
+  \end{center}
+}
+
+% \inlcpp{代码}：minted 的行内 C++ 代码，比 \verb 多了语法高亮，代价是必须 -shell-escape。
+\NewDocumentCommand{\inlcpp}{m}
+{\mintinline{cpp}{#1}}
+
+% \newminted{python}{...}：生成 pythoncode 环境（linenos 行号、frame=single 单线框）。
+% 不要手写 \VerbatimEnvironment + \begin{minted}，解析器会把后续内容当 verbatim，编辑器整片报红。
+\newminted{python}{linenos=true, frame=single}
+
+% \myBoxNoIndent：把 \parindent 清零；tcolorbox 内部默认会清缩进，但显式写死更可控，框内正文顶格。
+\newcommand{\myBoxNoIndent}{\setlength{\parindent}{0pt}}
+
+% \myExerciseList：习题框内列表，一级 itemize 去掉圆点并顶格；二级改成短横 --。
+% 二级参数必须显式给——一级 leftmargin=0 会让二级悬挂缩进被算成 0，短横会压住（a）。
+\newcommand{\myExerciseList}{
+  \setlist[itemize,1]{label={},leftmargin=0pt,labelindent=0pt,labelsep=0pt,
+    itemindent=0pt,labelwidth=0pt}
+  \setlist[itemize,2]{label={--},leftmargin=1.6em,labelindent=0.3em,
+    labelsep=0.4em,labelwidth=0.9em,itemindent=0pt}}
+
+% ---- 10. 提示框环境 ----
+% 五个框环境结构相同：可跨页，标题取参数，进入框内先清掉首行缩进。
+% 环境 myNotice：使用 theme/notice 样式。
+\NewDocumentEnvironment{myNotice}{m}
+{
+  \begin{tcolorbox}[breakable,theme/notice,title={#1}]\myBoxNoIndent
+}
+{\end{tcolorbox}}
+
+% 环境 myTip：使用 theme/tip 样式。
+\NewDocumentEnvironment{myTip}{m}
+{
+  \begin{tcolorbox}[breakable,theme/tip,title={#1}]\myBoxNoIndent
+}
+{\end{tcolorbox}}
+
+% 环境 myCaution：使用 theme/caution 样式。
+\NewDocumentEnvironment{myCaution}{m}
+{
+  \begin{tcolorbox}[breakable,theme/caution,title={#1}]\myBoxNoIndent
+}
+{\end{tcolorbox}}
+
+% 环境 myWarning：使用 theme/warning 样式。
+\NewDocumentEnvironment{myWarning}{m}
+{
+  \begin{tcolorbox}[breakable,theme/warning,title={#1}]\myBoxNoIndent
+}
+{\end{tcolorbox}}
+
+% 环境 myExercise：习题框，标题前带 \ThemeExerciseIcon（theme 里的铅笔图标宏，宏体尾部自带控制空格）。
+% 框内同时启用 \myExerciseList，列表按习题的紧凑格式排版。
+\NewDocumentEnvironment{myExercise}{m}
+{
+  \begin{tcolorbox}[
+    breakable,
+    theme/exercise,
+    title={\textbf{\ThemeExerciseIcon#1}}
+  ]
+  \myBoxNoIndent
+  \myExerciseList
+}
+{\end{tcolorbox}}
+
+% \bookSubsubsection{编号}{标题}：原书带编号的章节结构，与 md 层级宏不是一回事；手写的无编号标题 + \addcontentsline 手动登记目录，用 subsubsection 级。
+\NewDocumentCommand{\bookSubsubsection}{mm}
+{
+  \subsubsection*{\ThemeSubsectionTitleFont{#1}\hspace{0.2cm}{#2}}
+  \addcontentsline{toc}{subsubsection}{{#1}\hspace{0.2cm}{#2}}
+}
+
+% \bookSubsectionNoFile{编号}{标题}：原书带编号的章节结构，与 md 层级宏不是一回事；手写 subsection 级标题并登记目录，不引入子文件。
+\NewDocumentCommand{\bookSubsectionNoFile}{mm}
+{
+  \subsection*{\ThemeSubsectionTitleFont{#1}\hspace{0.2cm}{#2}}
+  \addcontentsline{toc}{subsection}{{#1}\hspace{0.2cm}{#2}}
+}
+
+% \bookSubsection{编号}{标题}{子文件}：原书带编号的章节结构，与 md 层级宏不是一回事；手写标题并登记目录，第三个参数有则用 \subfile 引入该章内容。
+\NewDocumentCommand{\bookSubsection}{mmm}
+{
+  \subsection*{\ThemeSubsectionTitleFont{#1}\hspace{0.2cm}{#2}}
+  \addcontentsline{toc}{subsection}{{#1}\hspace{0.2cm}{#2}}
+  \subfile{{#3}}
+}
+
+% ---- 11. 章节命令 ----
+% \section*：原书章节不用标准 \chapter，这一组统一用它排标题、手动 \addcontentsline 登记目录；开头 \color{black}/\pagecolor{white} 复位上一页的灰底过渡页，否则后面整章都变灰底。
+% \myChapterNoFile{编号}{标题}：无子文件的章标题，只排标题并登记目录。
+\NewDocumentCommand{\myChapterNoFile}{mm}
+{
+  \color{black}
+  \pagecolor{white}
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+}
+
+% \myChapterNoHeadImage{编号}{标题}{子文件}：排章标题、登记目录，再引入子文件。
+\NewDocumentCommand{\myChapterNoHeadImage}{mmm}
+{
+  \color{black}
+  \pagecolor{white}
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myChapter：比 NoHeadImage 多一句 \etocsetlocaltop{chapter}，把章内目录（\minitoc）的收集范围限定到本章。
+\NewDocumentCommand{\myChapter}{mmm}
+{
+  \color{black}
+  \pagecolor{white}
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \etocsetlocaltop{chapter}
+  \subfile{{#3}}
+}
+
+% \myChapterNoContents：只排章标题并引入子文件，不登记目录。
+\NewDocumentCommand{\myChapterNoContents}{mmm}
+{
+  \color{black}
+  \pagecolor{white}
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myPart{编号}{标题}{子文件}：原书的“部分”页，排标题、登记到 part 级目录并引入子文件。
+\NewDocumentCommand{\myPart}{mmm}
+{
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{part}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myPartNoTitle：不排标题，只登记目录，再引入子文件。
+\NewDocumentCommand{\myPartNoTitle}{mmm}
+{
+  \pagecolor{white}
+  \color{black}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \etocsetlocaltop{chapter}
+  \subfile{{#3}}
+}
+
+% \myPartGray：整页灰底黑字的部分页，排标题、登记目录并引入子文件。
+\NewDocumentCommand{\myPartGray}{mmm}
+{
+  \pagecolor{black!30!white}
+  \color{black}
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{part}{{#1}\hspace{0.5cm}{#2}}
+  \subfile{{#3}}
+}
+
+% \myPartGrayChapter：整页灰底黑字、按 chapter 级登记目录，并引入子文件。
+\NewDocumentCommand{\myPartGrayChapter}{mmm}
+{
+  \pagecolor{black!30!white}
+  \color{black}
+  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
+  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
+  \etocsetlocaltop{chapter}
+  \subfile{{#3}}
+}
+
+% \mySubOnly：只 \subfile 引入，不排任何标题（用于过渡页那种纯内容页）。
+\NewDocumentCommand{\mySubOnly}{m}
+{\pagecolor{white}\color{black}\subfile{{#1}}}
+
+% ---- 12. 行内强调 ----
+% \hl[颜色]{文字}：荧光笔效果，用 \colorbox 实现；颜色可选，默认 yellow。
+\NewDocumentCommand{\hl}{O{yellow}m}
+{
+  \colorbox{#1}{#2}
+}
+
+% \mybold：加粗。
+\NewDocumentCommand{\mybold}{m}
+{\textbf{#1}}
+
+% \mybolditalic：加粗斜体。
+\NewDocumentCommand{\mybolditalic}{m}
+{\textbf{\textit{#1}}}
+
+% \myitalic：斜体；汉字的“斜体”用 \kaishu（楷体）代替真正的斜体，因为中文没有人造斜体面。
+\NewDocumentCommand{\myitalic}{m}
+{{\itshape\kaishu#1}}
+
+% \vocab{词}{解释}：生词显示为斜体 + 高亮，解释放进脚注。
+\NewDocumentCommand{\vocab}{mm}
+{
+  \textit{\hl{#1}}\footnote{#2}
+}
+
+% tex-fmt: on
+\ExplSyntaxOff
+
+% ---- 13. 侧栏 ----
+% 环境 mySidebar{标题}：原书“灰底标注小节”，灰底 + 黑体标题 + 标题下细线，外观由 theme/sidebar 决定。
+% \parindent 恢复为 2\ccwd，即 2 个汉字宽；tcolorbox 默认会把首行缩进清成 0。
+\NewDocumentEnvironment { mySidebar } { m }
+{
+  \begin{tcolorbox}[breakable, theme/sidebar, title={\textbf{#1}}]
+    \setlength{\parindent}{2\ccwd}
+  }
+  {
+\end{tcolorbox} }
+
+% ---- 14. 章内目录（etoc） ----
+% \usepackage{etoc}：章内目录宏包；\etocsetstyle{level}{before}{begin}{prefix}{suffix} 依次定制级别、段前、条目开头、内容前缀、条目结尾的排版。
+\usepackage{etoc}
+
+% \localcontentsname：章内目录的标题文字。
+\renewcommand{\localcontentsname}{内容}
+
+% \etocetoclocaltocmaketitle：去掉 etoc 自动生成的目录标题，标题改由 tcolorbox 的 title= 提供。
+\renewcommand{\etocetoclocaltocmaketitle}{}
+% \etocsetstyle{part}：part 级不进章内目录。
+\etocsetstyle{part}{}{}{}{}
+% \etocsetstyle{chapter}：章级条目加粗，标题与页码分列两端。
+\etocsetstyle{chapter}
+{\smallskip}
+{\noindent}
+{\textbf{\etocname}\hfill\etocpage\par}
+{\smallskip}
+
+% \etocsetstyle{section}：节级条目缩进 1em，编号用 3em 定宽盒对齐。
+\etocsetstyle{section}
+{\smallskip}
+{\noindent}
+{\hspace{1em}\makebox[3em][l]{\etocnumber}\etocname\hfill\etocpage\par}
+{\smallskip}
+
+% \etocsetstyle{subsection}：小节级条目缩进 2em，编号同样用 3em 定宽盒对齐。
+\etocsetstyle{subsection}
+{\smallskip}
+{\noindent}
+{\hspace{2em}\makebox[3em][l]{\etocnumber}\etocname\hfill\etocpage\par}
+{\smallskip}
+
+% \minitocbody：\etocsetnexttocdepth{3} 只对下一个目录生效，所以必须放在命令内部；\localtableofcontents 生成本章局部目录。
+\NewDocumentCommand { \minitocbody } { }
+{
+  \etocsetnexttocdepth{3}
+  \localtableofcontents
+}
+
+% \minitoc：外面套一个盒子，盒子选 minitocbox 还是 minitocboxa6 由 theme 钩子 \ThemeMinitocBegin/End 决定（A4/A6 不同）。
+% 环境不能跨在 \ifx 两个分支上，否则编辑器和静态检查都会报“环境不匹配”。
+\NewDocumentCommand { \minitoc } { }
+{
+  \ThemeMinitocBegin
+  \minitocbody
+  \ThemeMinitocEnd
+}
+
+% ---- 15. 表格与目录盒子 ----
+% \usepackage{array}、\usepackage{longtable}、\usepackage{booktabs}：分别增强列格式、支持跨页长表格、提供三线表横线；\ThemeTableTweaks 是本书表格微调入口。
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{booktabs}
+\ThemeTableTweaks
+% \newtcolorbox{minitocbox} 与 minitocboxa6：章内目录的灰底盒子；A6 版边距和字号更小。盒子落在灰底过渡页上，文字用黑色。
+% 环境名不带 @ 是因为 @ 在某些上下文里的 catcode 不是字母。
+\newtcolorbox{minitocbox}{
+  breakable,
+  colback=black!30!white,
+  colframe=gray!55!white,
+  coltext=black,
+  boxrule=0.5pt,
+  arc=2mm,
+  left=8pt,
+  right=8pt,
+  top=4pt,
+  bottom=4pt,
+  before skip=1pt,
+  after skip=6pt,
+  title={\bfseries\localcontentsname},
+  fonttitle=\bfseries,
+  coltitle=black,
+  titlerule=0.5pt,
+  titlerule style=gray!30!white,
+  attach title to upper,
+  after title={\par\vspace{2pt}}
+}
+% A6 版：边距与字号都更小。
+\newtcolorbox{minitocboxa6}{
+  breakable,
+  colback=black!30!white,
+  colframe=gray!55!white,
+  coltext=black,
+  boxrule=0.5pt,
+  arc=2mm,
+  left=4pt,
+  right=4pt,
+  top=2pt,
+  bottom=2pt,
+  before skip=3pt,
+  after skip=4pt,
+  title={\large\bfseries\localcontentsname},
+  fonttitle=\large\bfseries,
+  coltitle=black,
+  titlerule=0.5pt,
+  titlerule style=gray!30!white,
+  attach title to upper,
+  after title={\par\vspace{2pt}}
+}
+
+% ---- 16. 目录样式（tocloft） ----
+% \usepackage[titles]{tocloft}：定制目录（目 录）的标题与各级条目；\cftchapfont 等控制字体，\cftbeforechapskip 等控制间距，\cftdotsep 控制点线疏密。
+\usepackage[titles]{tocloft}
+
+% \contentsname：目录标题改成“目　录”；\cfttoctitlefont 与 \cftaftertoctitle 两侧的 \hfill 才让它居中（tocloft 默认左对齐）。
+\renewcommand{\contentsname}{\ThemeTocTitleFont\bfseries 目\quad 录}
+\renewcommand{\cfttoctitlefont}{\hfill\ThemeTocTitleFont\bfseries}
+\renewcommand{\cftaftertoctitle}{\hfill}
+
+% \cftchapfont、\cftchappagefont、\cftchapnumwidth、\cftbeforechapskip：章级条目加粗、字号加大，页码加粗，编号宽 2.5em，章前间距 8pt。
+\renewcommand{\cftchapfont}{\bfseries\large}
+\renewcommand{\cftchappagefont}{\bfseries}
+\setlength{\cftchapnumwidth}{2.5em}
+\setlength{\cftbeforechapskip}{8pt}
+
+% \cftsecfont、\cftsecnumwidth、\cftbeforesecskip：节级条目用正文常规字体，编号宽 3em，节前间距 4pt。
+\renewcommand{\cftsecfont}{\normalfont}
+\setlength{\cftsecnumwidth}{3em}
+\setlength{\cftbeforesecskip}{4pt}
+
+% \cftsubsecfont、\cftsubsecnumwidth、\cftbeforesubsecskip：小节级条目小一号字体，编号宽 4em，小节前间距 2pt。
+\renewcommand{\cftsubsecfont}{\normalfont\small}
+\setlength{\cftsubsecnumwidth}{4em}
+\setlength{\cftbeforesubsecskip}{2pt}
+
+% \cftdotsep 与 \cftdot：目录点线间距 1.5，点号用句点。
+\renewcommand{\cftdotsep}{1.5}
+\renewcommand{\cftdot}{.}
+
+% \setcounter{tocdepth}{3} 与 \hypersetup{bookmarksdepth=3}：把目录与 PDF 书签的显示深度收回到 3。
+\setcounter{tocdepth}{3}
+\hypersetup{bookmarksdepth=3}
+
+% \cftbeforetoctitleskip 与 \cftaftertoctitleskip：目录标题上方间距 0pt，下方间距 20pt。
+\setlength{\cftbeforetoctitleskip}{0pt}
+\setlength{\cftaftertoctitleskip}{20pt}
+
+% \ThemeTocSpacing：本书目录间距的额外微调入口。
+\ThemeTocSpacing

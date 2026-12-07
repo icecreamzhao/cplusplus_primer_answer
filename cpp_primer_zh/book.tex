@@ -6,16 +6,16 @@
 % A4 尺寸入口: 直接 xelatex book.tex
 % A6 尺寸入口: xelatex book-a6.tex (内部定义 \TARGETPAPER 后复用本文件)
 \ifdefined\TARGETPAPER\else
-  \def\TARGETPAPER{a4}
+\def\TARGETPAPER{a4}
 \fi
 
 \input{book/css.tex}
 
 \begin{document}
 \begin{sloppypar} % LATEX 中一行文字出现溢出问题的解决办法
-%\maketitle
+  % \maketitle
 
-\subfile{book/index.tex}
+  \subfile{book/index.tex}
 
 \end{sloppypar}
 \end{document}

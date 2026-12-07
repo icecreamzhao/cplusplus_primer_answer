@@ -1,0 +1,12 @@
+# tex-fmt 配置（LaTeX 源码格式化）
+# 用法：
+#   tex-fmt -w styles/core.tex book/*.tex      # 就地格式化
+#   tex-fmt -c styles/core.tex book/*.tex      # 只检查，未格式化则退出码 1（CI 用）
+#
+# 只格式化手写文件；book/content/**/*.gen.tex 是构建产物，不要格式化。
+
+wraplen = 100          # 与项目约定一致（默认 80 太窄，中文注释会被频繁折断）
+wrapmin = 90           # 折行下限，避免为迁就一个词把行压得太短
+tabsize = 2            # 2 空格缩进
+tabchar = "space"
+format-tables = false  # longtable 是手工/生成对齐的，不交给格式化器

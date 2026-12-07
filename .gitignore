@@ -8,3 +8,8 @@ _minted-book-a6/
 *.listing
 *.toc
 llm/
+# md→tex 生成物（源在 md/，由 build.sh 生成，勿手改）
+cpp_primer_zh/book/content/**/*.gen.tex
+_minted-*/
+*.pyg
+__pycache__/
