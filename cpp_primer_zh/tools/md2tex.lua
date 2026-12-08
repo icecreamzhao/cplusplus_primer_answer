@@ -365,6 +365,21 @@ end
 -- Strong 是原生 **x** 解析出的节点：与 Span 的 .bold 收敛到同一个 \mybold，
 -- 这样 md 里写 **x** 和 [x]{.bold} 得到的排版完全一致，不必再手写 span。
 function Strong(el)
+  -- ***x*** 解析成 Strong[Emph[x]]：这种"粗斜"必须走 \mybolditalic，
+  -- 不能拼成 \mybold{\myitalic{}}——楷体没有粗体字面，会掉回常规体、粗不起来。
+  local c = el.content
+  if #c == 1 then
+    local only = c[1]
+    if only.t == "Emph" then
+      return rawinline("\\mybolditalic{" .. inlines_tex(only.content) .. "}")
+    end
+    -- pandoc 自底向上走：内层 Emph 通常已被换成 RawInline(\myitalic{…})，
+    -- 这时要把包装拆掉，改套 \mybolditalic，否则会得到 \mybold{\myitalic{…}}
+    if only.t == "RawInline" then
+      local inner = only.text:match("^\\myitalic{(.*)}$")
+      if inner then return rawinline("\\mybolditalic{" .. inner .. "}") end
+    end
+  end
   return rawinline("\\mybold{" .. inlines_tex(el.content) .. "}")
 end
 
