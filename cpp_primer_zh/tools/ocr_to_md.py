@@ -149,6 +149,8 @@ def split_furniture(rows, page_h):
 
 def body_metrics(rows):
     """正文左边距与行高：只统计中文为主的行走（把代码/表格排除在外）。"""
+    if not rows:                    # 空白页/纯图页：OCR 一行都没有
+        return 0.0, 0.0
     prose = [r for r in rows if ascii_ratio(r["text"]) < 0.45 and r["h"] > 0]
     if not prose:
         prose = rows
@@ -311,8 +313,10 @@ def classify(rows, body_x, body_h, ink_med=0.0):
         if r["x0"] > body_x + 3.5 and not r["boxed"]:
             far_right = r["x0"] > body_x + 30
             deep = r["x0"] > body_x + 5.5
+            cjk_ratio = 1.0 - ascii_ratio(t)
             looks_code = (ascii_ratio(t) > 0.6 or t.startswith("//") or far_right or deep) and \
-                         re.search(r"[;(){}\[\]=<>+*/#\"]|^\d+/", t)
+                         re.search(r"[;(){}\[\]=<>+*/#\"]|^\d+/", t) and \
+                         (cjk_ratio < 0.35 or t.startswith("//"))
             if looks_code:
                 r["kind"] = "code"
                 continue
@@ -360,12 +364,15 @@ def merge_same_line(rows):
             out.extend(_join_bucket(bucket))
             bucket = []
         bucket.append(r)
-    out.extend(_join_bucket(bucket))
+    if bucket:
+        out.extend(_join_bucket(bucket))
     return out
 
 
 def _join_bucket(bucket):
     """同一视觉行里，右侧的代码/注释并到左边那行，注释对齐到固定列。"""
+    if not bucket:
+        return []
     if len(bucket) == 1:
         return bucket
     bucket = sorted(bucket, key=lambda r: r["x0"])
@@ -389,6 +396,7 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
     """metrics: 每页的 (正文左边距, 行高)。书是双面印刷，左右页版心差 ~4mm，
     必须逐页算——用全书一个值时，少的那一侧的粗体小标题会被当成缩进正文吞掉。"""
     out = []
+    carry = None            # 上一页末尾没打完的一段（句子被分页切开）
     for p in pages:
         rows = rows_by_page[p]
         body_x, body_h = metrics[p]
@@ -415,7 +423,8 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
         for b in boxes:
             in_box.update(range(b["start"], b["end"] + 1))
 
-        para, code = [], []
+        para, code = ([carry] if carry else []), []
+        carry = None
         i = 0
         prev_bottom = None
 
@@ -476,7 +485,15 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 para.append(t)
             prev_bottom = r["y1"]
             i += 1
-        flush()
+        if code:
+            flush()
+        if para:
+            joined = ocr_lib.reflow(para)
+            if joined and joined[-1] not in "。！？；：”」』…":
+                carry = joined          # 句子还没结束，跨页
+                para = []
+            else:
+                flush()
     return "\n".join(x for x in out if x)
 
 
