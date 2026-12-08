@@ -526,11 +526,94 @@ end
 -- table_tex(tbl, cap)：cap 为表题文字（无表题传 nil）。
 -- 用 longtable 而不是 tabular，是为了让长表格能跨页；\endhead/\endlastfoot 让跨页后的续表
 -- 重复表头并保留上下边线。
+-- 估算一格文字的显示宽度：CJK 占 2 个单位，其余 1 个；用于判断表格会不会超出版心。
+local function vis_width(s)
+  local n = 0
+  for _, cp in utf8.codes(s) do
+    n = n + ((cp >= 0x2E80) and 2 or 1)
+  end
+  return n
+end
+
+-- 格子里有没有行内代码（\inlcpp）；等宽字体比同字符数的正文宽得多，估算时要放大
+-- 注意：全局 Inlines 过滤器已经把 Code 换成 RawInline「\inlcpp{...}」，
+-- 走到这里时格子里通常已经没有 Code 了，必须两种都认，否则宽度全按正文算。
+local function cell_parts(cell)
+  local text, codelen = {}, 0
+  for _, blk in ipairs(cell.contents) do
+    if blk.t == "Plain" or blk.t == "Para" then
+      for _, inl in ipairs(blk.content) do
+        if inl.t == "Code" then
+          text[#text + 1] = inl.text
+          codelen = math.max(codelen, #inl.text)
+        elseif inl.t == "RawInline" then
+          local inner = inl.text:match("^\\inlcpp{(.*)}$")
+          if inner then
+            text[#text + 1] = inner
+            codelen = math.max(codelen, #inner)
+          else
+            text[#text + 1] = inl.text
+          end
+        else
+          text[#text + 1] = pandoc.utils.stringify(inl)
+        end
+      end
+    end
+  end
+  return table.concat(text), codelen
+end
+
+-- 每列的最大显示宽度 + 该列最长的行内代码长度；表头也算进去
+local function col_widths(tbl)
+  local w, cmax = {}, {}
+  local function scan(rows)
+    for _, row in ipairs(rows) do
+      for i, cell in ipairs(row.cells) do
+        local txt, clen = cell_parts(cell)
+        local tw = vis_width(txt)
+        if clen > 0 then
+          tw = tw * 2.6                                 -- 等宽字体逐字更宽
+          cmax[i] = math.max(cmax[i] or 0, clen)
+        end
+        w[i] = math.max(w[i] or 0, tw)
+      end
+    end
+  end
+  scan(tbl.head.rows)
+  for _, body in ipairs(tbl.bodies) do scan(body.body) end
+  return w, cmax
+end
+
 local function table_tex(tbl, cap)
   local ncol = #tbl.colspecs
   local spec = {}
   for i, cs in ipairs(tbl.colspecs) do
     spec[i] = ALIGN[tostring(cs[1])] or "l"
+  end
+  -- 自然宽度会超出版心时，改成按内容比例分配宽度的 p{} 列（允许换行）。
+  -- 阈值 76 个单位 ≈ 本书正文字体下一行的容量；没超的表保持原来的自然宽度，
+  -- 因为"列宽撑满版心居中"是本书既定的表格样式。
+  local w, cmax = col_widths(tbl)
+  local total, sumw = 0, 0
+  for i = 1, ncol do sumw = sumw + (w[i] or 0) end
+  total = sumw + 3 * (ncol - 1)
+  if total > 76 and sumw > 0 then
+    local fr = {}
+    local sumf = 0
+    for i = 1, ncol do
+      fr[i] = math.max(0.18, (w[i] or 1) / sumw)
+      -- 代码列还要留够放最长那一段代码的宽度：等宽 0.6em/字，版心约 41em 宽
+      if cmax[i] and cmax[i] > 0 then
+        fr[i] = math.max(fr[i], math.min(0.40, cmax[i] * 0.0146 + 0.03))
+      end
+      sumf = sumf + fr[i]
+    end
+    for i = 1, ncol do
+      local frac = fr[i] / sumf          -- 夹最小值后重新归一化，保证总和 = 1
+      spec[i] = string.format(
+        ">{\\raggedright\\arraybackslash}p{\\dimexpr %.3f\\linewidth-2\\tabcolsep\\relax}",
+        frac)
+    end
   end
   local out = {}
   table.insert(out, "\\par\\vspace*{\\TableSpaceAbove}")

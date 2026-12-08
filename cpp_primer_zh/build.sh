@@ -16,6 +16,8 @@ MD_JOBS=(
     "md/part_01.md:book/content/part1/part_01.gen.tex"
     "md/ch_02.intro.md:book/content/part1/ch_02.intro.gen.tex"
     "md/ch_02.md:book/content/part1/ch_02.gen.tex"
+    "md/ch_03.intro.md:book/content/part1/ch_03.intro.gen.tex"
+    "md/ch_03.md:book/content/part1/ch_03.gen.tex"
 )
 
 GATE=1
