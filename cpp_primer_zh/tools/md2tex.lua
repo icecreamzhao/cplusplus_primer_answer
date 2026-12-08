@@ -27,13 +27,14 @@ local BOXES = {
   warning  = "myWarning",
   caution  = "myCaution",
   sidebar  = "mySidebar",
+  bestpractice = "myBestPractice",
 }
 
 -- Div 多 class 时的匹配优先级。pairs 顺序未定义，同一份 md 两次构建可能生成
 -- 不同环境；这里按固定数组依次匹配，多 class 时按 BOX_ORDER 先命中先用，
 -- 不依赖 pairs 顺序。BOXES 只负责 class → 环境名的查表。顺序按严重度从高到低：
 -- 练习是结构性的排最前，侧栏是纯版式排最后。
-local BOX_ORDER = { "exercise", "warning", "caution", "notice", "tip", "sidebar" }
+local BOX_ORDER = { "exercise", "warning", "caution", "notice", "tip", "bestpractice", "sidebar" }
 
 -- 行内代码专用渲染器。\texttt{...} 的参数会被 LaTeX 正常解释，反斜杠得先写成
 -- \textbackslash{}；而代码里的 \\ 进入这套转义链后极容易变成 \\textbackslash{}
@@ -365,4 +366,255 @@ end
 -- 保证两种写法视觉一致：汉字由 \myitalic 排成楷体，西文仍是真斜体。
 function Emph(el)
   return rawinline("\\myitalic{" .. inlines_tex(el.content) .. "}")
+end
+
+-- 表格输出：书稿里的 pipe table 由这里自己生成 longtable，而不是交给 pandoc 默认 writer。
+-- 原因：原书（p30 表2.1、p37 表2.2）的表题是"表格内部的第一行"——排在第一条横线之下、
+-- 表头之上，居中加粗、跨所有列；pandoc 的默认 longtable 只在表外放 caption，做不到这个位置。
+-- 输出结构与原书一致：四条横线 = \toprule / \midrule（表题下）/ \midrule（表头下）/ \bottomrule。
+local ALIGN = { AlignLeft = "l", AlignRight = "r", AlignCenter = "c", AlignDefault = "l" }
+
+-- cell_tex：把单元格的 Blocks 转成 LaTeX；colspan>1 时套 \multicolumn。
+local function cell_tex(cell)
+  local parts = {}
+  for _, blk in ipairs(cell.contents) do
+    if blk.t == "Plain" or blk.t == "Para" then
+      table.insert(parts, inlines_tex(blk.content))
+    else
+      table.insert(parts, pandoc.utils.stringify(blk))
+    end
+  end
+  local s = table.concat(parts, " ")
+  local span = cell.colspan or 1
+  if span > 1 then
+    return "\\multicolumn{" .. span .. "}{c}{" .. s .. "}"
+  end
+  return s
+end
+
+-- row_tex：一行单元格拼成 "a & b & c \\"。
+local function row_tex(row)
+  local cells = {}
+  for i, cell in ipairs(row.cells) do cells[i] = cell_tex(cell) end
+  return table.concat(cells, " & ") .. " \\\\"
+end
+
+-- header_rows(tbl)：表头行，丢掉全空的那一行。
+-- md 里用 "| | | |" 这种空表头占位的表（如表2.3 关键字表）不算有表头，
+-- 全空的表头行要丢掉，否则会多出一条空白行加一条 \midrule。
+local function header_rows(tbl)
+  local rows = {}
+  for _, row in ipairs(tbl.head.rows) do
+    local empty = true
+    for _, cell in ipairs(row.cells) do
+      if pandoc.utils.stringify(cell.contents) ~= "" then empty = false; break end
+    end
+    if not empty then table.insert(rows, row) end
+  end
+  return rows
+end
+
+-- ---- 面板表：一个表题、多个子表（原书 p37 表2.2 就是这种排版）----
+-- 原书那处不是三张并列的表，而是一个表框里排三块：块1 横跨全宽，块2/块3 左右并排；
+-- 框内一条横线都没有（只有表题带上下两条和组底一条），块与块之间靠留白分开。
+-- md 写法（扁平的，不嵌套——嵌套 fenced div 会让内层先被 Blocks 渲染掉）：
+--   ::: {.panel title="字符和字符串字面值"}   ← 独占一行
+--   | 前缀 | 含义 | 类型 |
+--   | :--- | :--- | :--- |
+--   ...
+--   :::
+--   ::: {.panel title="整型字面值" group="row"}   ← 同 group 的连续面板左右并排
+--   ...
+--   :::
+--   ::: {.panel title="浮点型字面值" group="row"}
+--   ...
+--   :::
+-- 表题仍写成表格前的一个段落（"表 2.2：…"），由 Blocks 接到整组头上。
+
+-- RENDERED_TABLES：Table 渲染时按序号登记的原始 Table 元素。
+-- pandoc 自底向上遍历，面板里的 Table 一定先被 Blocks 换成 longtable 的 RawBlock；
+-- 等外层看到 .panel Div 时手里只剩 RawBlock，只能靠 RawBlock 开头的 %pandoc-table-N
+-- 注释把原始 Table 取回来，重新排成面板用的 tabular*。
+local RENDERED_TABLES = {}
+
+-- panel_tabular_tex：把一个表格渲染成面板的 tabular*；\extracolsep{\fill} 让列撑满可用宽度。
+-- 面板内不画线，表头行直接排在数据上方（与原书一致）。
+local function panel_tabular_tex(tbl, title)
+  local spec = {}
+  for i, cs in ipairs(tbl.colspecs) do spec[i] = ALIGN[tostring(cs[1])] or "l" end
+  local out = {}
+  table.insert(out, "\\begin{tabular*}{\\linewidth}{@{\\extracolsep{\\fill}}" ..
+    table.concat(spec, " ") .. "@{}}")
+  if title and title ~= "" then
+    table.insert(out, "\\multicolumn{" .. #tbl.colspecs .. "}{c}{\\mybold{" .. esc_arg(title) .. "}}\\\\")
+  end
+  for _, row in ipairs(header_rows(tbl)) do table.insert(out, row_tex(row)) end
+  for _, body in ipairs(tbl.bodies) do
+    for _, row in ipairs(body.body) do table.insert(out, row_tex(row)) end
+  end
+  table.insert(out, "\\end{tabular*}")
+  return table.concat(out, "\n")
+end
+
+-- has_class：判 Div 的 class（pandoc 3 的 List 有 includes，这里手写以免版本差异）。
+local function has_class(el, name)
+  for _, c in ipairs(el.classes) do if c == name then return true end end
+  return false
+end
+
+-- is_panel：这一个块是不是面板（.panel Div）。
+local function is_panel(b)
+  return b.t == "Div" and has_class(b, "panel")
+end
+
+-- panel_table：从 .panel 的内容里取回原始 Table（靠 %pandoc-table-N 标记查登记表）。
+local function panel_table(div)
+  for _, blk in ipairs(div.content) do
+    if blk.t == "RawBlock" then
+      local n = blk.text:match("^%%pandoc%-table%-(%d+)")
+      if n then return RENDERED_TABLES[tonumber(n)] end
+    end
+  end
+  return nil
+end
+
+-- panel_tex：一个 .panel Div → 定宽 minipage；width 传 \linewidth 表示独占一行。
+local function panel_tex(div, width)
+  local tbl = panel_table(div)
+  if not tbl then return nil end
+  -- \vspace{0pt}：minipage[t] 按"首行基线"对齐，首个元素是 tabular 时两组面板的
+  -- 顶边会错开（实测差 8.6pt）；先插一个零高行，让顶边真正对齐。
+  return "\\noindent\\begin{minipage}[t]{" .. width .. "}\\vspace{0pt}\\centering\n" ..
+    panel_tabular_tex(tbl, div.attributes["title"]) .. "\n\\end{minipage}"
+end
+
+-- table_group_tex(cap, panels)：表题带 + 若干面板 + 组底线，合成一个整体。
+-- 连续且 group 属性相同的面板左右并排（各 0.46\linewidth，留 ~8% 栏沟），否则独占一行。
+-- 组底线用 0.5pt 的 \rule 画满版心，这样三块面板共用一条底线，与原书"一个表框"的观感一致。
+local function table_group_tex(cap, panels)
+  local out = { "\\par\\vspace*{\\TableSpaceAbove}" }
+  if cap then
+    table.insert(out, "\\noindent\\begin{tabular*}{\\linewidth}{@{\\extracolsep{\\fill}}c@{}}\\toprule")
+    table.insert(out, "\\myTableCaptionText{" .. esc_arg(cap) .. "}\\\\\\midrule")
+    table.insert(out, "\\end{tabular*}")
+    table.insert(out, "\\par\\vspace*{5pt}")
+  end
+  local i = 1
+  while i <= #panels do
+    local grp = panels[i].attributes["group"]
+    local row, j = { panels[i] }, i + 1
+    if grp and grp ~= "" then
+      while j <= #panels and panels[j].attributes["group"] == grp do
+        table.insert(row, panels[j]); j = j + 1
+      end
+    end
+    local width = (#row > 1) and "0.46\\linewidth" or "\\linewidth"
+    local parts = {}
+    for _, panel in ipairs(row) do
+      local tex = panel_tex(panel, width)
+      if tex then table.insert(parts, tex) end
+    end
+    if #parts > 0 then
+      table.insert(out, table.concat(parts, "\\hfill") .. "\\par\\vspace*{4pt}")
+    end
+    i = j
+  end
+  table.insert(out, "\\vspace*{1pt}\\noindent\\rule{\\linewidth}{0.5pt}\\par")
+  return table.concat(out, "\n")
+end
+
+-- table_tex(tbl, cap)：cap 为表题文字（无表题传 nil）。
+-- 用 longtable 而不是 tabular，是为了让长表格能跨页；\endhead/\endlastfoot 让跨页后的续表
+-- 重复表头并保留上下边线。
+local function table_tex(tbl, cap)
+  local ncol = #tbl.colspecs
+  local spec = {}
+  for i, cs in ipairs(tbl.colspecs) do
+    spec[i] = ALIGN[tostring(cs[1])] or "l"
+  end
+  local out = {}
+  table.insert(out, "\\par\\vspace*{\\TableSpaceAbove}")
+  table.insert(out, "\\begin{longtable}[]{@{}" .. table.concat(spec) .. "@{}}")
+  table.insert(out, "\\toprule\\noalign{}")
+  if cap then
+    -- 表题行：列数与表一致，样式在 core.tex 的 \myTableCaptionRow 里
+    -- 表题行：\multicolumn 必须直接写在这里，不能包进宏（会被判 Misplaced \omit）
+    table.insert(out, "\\multicolumn{" .. ncol .. "}{c}{\\myTableCaptionText{" ..
+      esc_arg(cap) .. "}}\\\\")
+    table.insert(out, "\\midrule\\noalign{}")
+  end
+  local hrows = header_rows(tbl)
+  for _, row in ipairs(hrows) do table.insert(out, row_tex(row)) end
+  if #hrows > 0 then table.insert(out, "\\midrule\\noalign{}") end
+  table.insert(out, "\\endhead")
+  table.insert(out, "\\bottomrule\\noalign{}")
+  table.insert(out, "\\endlastfoot")
+  for _, body in ipairs(tbl.bodies) do
+    for _, row in ipairs(body.body) do table.insert(out, row_tex(row)) end
+  end
+  table.insert(out, "\\end{longtable}")
+  return table.concat(out, "\n")
+end
+
+-- Blocks：逐块扫描，做三件事：
+--   1) 认表题：段落以 "表 N.N：…" 开头且紧跟着表格 → 该段落当表题，塞进表格内部第一行
+--      （正文里那种 "表 2.1 列出了……" 没有冒号，不会被误认）。
+--   2) 表格一律用上面的 table_tex 生成，保证有无表题的表结构一致。
+--   3) 面板表（.panel / .panels）交给 table_group_tex：表题 + 若干面板 + 一条组底线。
+function Blocks(el)
+  local out = pandoc.Blocks({})
+  local i = 1
+  while i <= #el do
+    local b = el[i]
+    local nxt = el[i + 1]
+    local cap = nil
+    -- 表题段落后面跟表格或面板组，都算"带表题的表"
+    if b.t == "Para" and nxt and (nxt.t == "Table" or is_panel(nxt)) then
+      local txt = pandoc.utils.stringify(b.content)
+      if txt:match("^表%s*%d+[%.%-–]%d+%s*[:：]") then cap = txt end
+    end
+
+    -- 连续的面板块（.panel / .panels）合成一组，共用一个表题和一条组底线
+    local panel_start = nil
+    if cap and is_panel(nxt) then panel_start = i + 1
+    elseif is_panel(b) then panel_start = i
+    end
+
+    if panel_start then
+      local group = {}
+      local j = panel_start
+      while j <= #el and is_panel(el[j]) do
+        table.insert(group, el[j]); j = j + 1
+      end
+      local ok, tex = pcall(table_group_tex, cap, group)
+      if ok then
+        table.insert(out, rawblock(tex)); i = j
+      else
+        table.insert(out, b); i = i + 1
+      end
+    elseif b.t == "Table" then
+      local ok, tex = pcall(table_tex, b, cap)
+      if ok then
+        -- 登记原始 Table 并打序号标记：外层若发现这属于某个 .panel，会按序号取回重排。
+        local n = #RENDERED_TABLES + 1
+        RENDERED_TABLES[n] = b
+        table.insert(out, rawblock("%pandoc-table-" .. n .. "\n" .. tex))
+        i = i + 1
+      else
+        table.insert(out, b); i = i + 1
+      end
+    elseif cap then
+      -- 表题段落 + 表格合并成一个块
+      local ok, tex = pcall(table_tex, nxt, cap)
+      if ok then
+        table.insert(out, rawblock(tex))
+        i = i + 2
+      else
+        table.insert(out, b); i = i + 1
+      end
+    else
+      table.insert(out, b); i = i + 1
+    end
+  end
+  return out
 end

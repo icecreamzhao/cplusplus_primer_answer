@@ -117,17 +117,50 @@
 }
 
 % ---- 5. 提示框配色 ----
-% \ThemeExerciseIcon：\faIcon{pencil-alt} 后面的 \ 是控制空格，用法必须写 \ThemeExerciseIcon#1，中间不留源空格，否则标题整体右移一个字宽。
+% 标注框图标：宏体尾部的 \ 是控制空格，用法必须写 \ThemeXxxIcon#1，中间不留源空格，否则标题整体右移一个字宽。
+% 最佳实践用勾号、提示用灯泡、注意用 i、谨慎用感叹号圆环、警告用三角、习题用铅笔，靠形状区分，色盲也能分辨。
+\def\ThemeBestPracticeIcon{\faIcon{check-circle}\ }
+\def\ThemeTipIcon{\faIcon{lightbulb}\ }
+\def\ThemeNoticeIcon{\faIcon{info-circle}\ }
+\def\ThemeCautionIcon{\faIcon{exclamation-circle}\ }
+\def\ThemeWarningIcon{\faIcon{exclamation-triangle}\ }
 \def\ThemeExerciseIcon{\faIcon{pencil-alt}\ }
 
-% \ThemeBoxStyles：注册 theme/notice、theme/tip、theme/caution、theme/warning、theme/exercise、theme/sidebar 六个 named style，只放键值表，环境壳在 core。
-% 必须注册成命名样式：pgfkeys 不会先把宏展开再按逗号切分，若用宏拼键值整串会被当成一个键名。
+% \ThemeAccentBox{样式名}{主色}：注册一个「左侧色条 + 极浅底 + 无边框」的标注框样式。
+% 六个框共用同一套几何参数，只换主色：色条 55% 主色压黑，底色 6% 主色提白，标题栏与正文同底色
+% （看起来是一整块色条区块，而不是"带标题栏的卡片"）。四边框会把六种框拉平成同一种视觉重量，
+% 色条则表达"沿这条线读"的引导语义；arc=1pt 只留一点边角柔化，不做圆角卡片。
+% 键值必须逐字面写进 \tcbset：pgfkeys 不会先把宏展开再按逗号切分，用宏拼整串会被当成一个键名。
+% tex-fmt: off
+\newcommand{\ThemeAccentBox}[2]{%
+  \ifx\TARGETPAPER\cpppaosix
+    \tcbset{theme/#1/.style={enhanced, breakable, frame hidden, boxrule=0pt, arc=1pt,
+        colback=#2!6!white, colbacktitle=#2!6!white, coltitle=black,
+        left=8pt, right=5pt, top=4pt, bottom=4pt,
+        fonttitle=\footnotesize\bfseries, toptitle=2pt, bottomtitle=2pt, titlerule=0pt,
+        borderline west={1.8pt}{0pt}{#2!55!black},
+        before skip=6pt, after skip=6pt}}%
+  \else
+    \tcbset{theme/#1/.style={enhanced, breakable, frame hidden, boxrule=0pt, arc=1pt,
+        colback=#2!6!white, colbacktitle=#2!6!white, coltitle=black,
+        left=11pt, right=8pt, top=6pt, bottom=6pt,
+        fonttitle=\small\bfseries, toptitle=3pt, bottomtitle=3pt, titlerule=0pt,
+        borderline west={2.5pt}{0pt}{#2!55!black},
+        before skip=10pt, after skip=10pt}}%
+  \fi
+}
+% tex-fmt: on
+
+% \ThemeBoxStyles：注册六种标注框的 named style（环境壳在 core），外加 sidebar 这一种纯版式侧栏。
+% 颜色语义：最佳实践绿、提示青、注意蓝、谨慎橙、警告红、习题紫——提示与最佳实践都可能是"好建议"，
+% 用青绿区分开，避免两种绿撞车。
 \def\ThemeBoxStyles{%
-  \tcbset{theme/notice/.style={colback=blue!5!white, colframe=blue!55!black}}%
-  \tcbset{theme/tip/.style={colback=green!5!white, colframe=green!45!black}}%
-  \tcbset{theme/caution/.style={colback=yellow!5!white, colframe=yellow!55!black}}%
-  \tcbset{theme/warning/.style={colback=red!5!white, colframe=red!55!black}}%
-  \tcbset{theme/exercise/.style={colback=orange!5!white, colframe=orange!55!black}}%
+  \ThemeAccentBox{bestpractice}{green}%
+  \ThemeAccentBox{tip}{teal}%
+  \ThemeAccentBox{notice}{blue}%
+  \ThemeAccentBox{caution}{orange}%
+  \ThemeAccentBox{warning}{red}%
+  \ThemeAccentBox{exercise}{violet}%
   % sidebar：灰底 black!7!white，titlerule=0.4pt（black!45!white），左右 6pt、上下 5pt、前后 8pt，arc=0pt、frame hidden。
   \tcbset{theme/sidebar/.style={enhanced, frame hidden, boxrule=0pt, arc=0pt,
       colback=black!7!white, colbacktitle=black!7!white, coltitle=black,

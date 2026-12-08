@@ -14,6 +14,13 @@
 \providecommand\ThemeMintedSetup{}
 \providecommand\ThemeCodeStyles{}
 \providecommand\ThemeBoxStyles{}
+% \ThemeTipIcon / \ThemeNoticeIcon / \ThemeCautionIcon / \ThemeWarningIcon / \ThemeBestPracticeIcon：
+% 五种标注框标题前的图标，默认全空，由 book/<书名>.tex 覆盖；\ThemeExerciseIcon 在上面单独给了。
+\providecommand\ThemeTipIcon{}
+\providecommand\ThemeNoticeIcon{}
+\providecommand\ThemeCautionIcon{}
+\providecommand\ThemeWarningIcon{}
+\providecommand\ThemeBestPracticeIcon{}
 \providecommand\ThemeChapterTitleFont{\bfseries}
 \providecommand\ThemeSubsectionTitleFont{\bfseries}
 \providecommand\ThemeLevelTwoFont{\bfseries}
@@ -124,7 +131,10 @@
 \ThemeBoxStyles
 
 % \usepackage{tikz}：绘图宏包。
+% \usetikzlibrary{arrows.meta}：提供 -{Latex[...]} 这类箭头写法；示意图里的箭头都用它，
+% 不加载就只能用老式 ->，箭尖形状和线宽不好控制。
 \usepackage{tikz}
+\usetikzlibrary{arrows.meta}
 
 % \usepackage[depth=3]{bookmark}：生成 PDF 书签；接下来的三个设置决定编号、目录和书签显示到哪一级。
 \usepackage[depth=3]{bookmark}
@@ -133,8 +143,13 @@
 
 % \dontdofcolorbox：minted 会给每个字符套一层 \fcolorbox 红框；这里把 \fcolorbox 重写成只输出内容、不画框，从而去掉红框。
 % 这是 hack：##4 是因为写在宏定义里要双写 #。
-\AtBeginEnvironment{minted}{\dontdofcolorbox}
+% 只挂 minted 环境不够：书稿的代码块走 cpp / shell 这两个 tcolorbox listing（listing engine=minted），
+% 不经过 \begin{minted}，钩子不会触发。代码里混进非 ASCII 字符（例如全角逗号）时 Pygments 判成
+% Error token，其样式自带红色边框，就会在 PDF 里画一个红框。三个环境都要挂。
+% 必须全局生效、不能挂在环境上：minted 的 PYG 样式在环境内层分组里调用 \fcolorbox，
+% 挂在 \AtBeginEnvironment 里的 \renewcommand 会被那层分组挡在外面（实测仍然画红框）。
 \def\dontdofcolorbox{\renewcommand\fcolorbox[4][]{##4}}
+\dontdofcolorbox
 
 % 环境写在宏体里会让 tex-fmt 的缩进追踪失步（\begin 出现在宏参数中），故跳过这两行。
 % tex-fmt: off
@@ -224,39 +239,53 @@
 % 环境 myNotice：使用 theme/notice 样式。
 \NewDocumentEnvironment{myNotice}{m}
 {
-  \begin{tcolorbox}[breakable,theme/notice,title={#1}]\myBoxNoIndent
+  \begin{tcolorbox}[breakable,theme/notice,title={\ThemeNoticeIcon#1}]\myBoxNoIndent
 }
 {\end{tcolorbox}}
 
 % 环境 myTip：使用 theme/tip 样式。
 \NewDocumentEnvironment{myTip}{m}
 {
-  \begin{tcolorbox}[breakable,theme/tip,title={#1}]\myBoxNoIndent
+  \begin{tcolorbox}[breakable,theme/tip,title={\ThemeTipIcon#1}]\myBoxNoIndent
 }
 {\end{tcolorbox}}
 
 % 环境 myCaution：使用 theme/caution 样式。
 \NewDocumentEnvironment{myCaution}{m}
 {
-  \begin{tcolorbox}[breakable,theme/caution,title={#1}]\myBoxNoIndent
+  \begin{tcolorbox}[breakable,theme/caution,title={\ThemeCautionIcon#1}]\myBoxNoIndent
 }
 {\end{tcolorbox}}
 
 % 环境 myWarning：使用 theme/warning 样式。
 \NewDocumentEnvironment{myWarning}{m}
 {
-  \begin{tcolorbox}[breakable,theme/warning,title={#1}]\myBoxNoIndent
+  \begin{tcolorbox}[breakable,theme/warning,title={\ThemeWarningIcon#1}]\myBoxNoIndent
+}
+{\end{tcolorbox}}
+
+% 环境 myBestPractice：最佳实践框，左侧色条 + 极浅底，标题前带 \ThemeBestPracticeIcon（勾号）。
+% 标题栏与正文同底色，看起来是一整块色条区块，而不是"带标题栏的卡片"。
+\NewDocumentEnvironment{myBestPractice}{m}
+{
+  \begin{tcolorbox}[
+    breakable,
+    theme/bestpractice,
+    title={\ThemeBestPracticeIcon#1}
+  ]
+  \myBoxNoIndent
 }
 {\end{tcolorbox}}
 
 % 环境 myExercise：习题框，标题前带 \ThemeExerciseIcon（theme 里的铅笔图标宏，宏体尾部自带控制空格）。
+% 标题加粗由 theme 的 fonttitle 负责，环境里不再写 \textbf。
 % 框内同时启用 \myExerciseList，列表按习题的紧凑格式排版。
 \NewDocumentEnvironment{myExercise}{m}
 {
   \begin{tcolorbox}[
     breakable,
     theme/exercise,
-    title={\textbf{\ThemeExerciseIcon#1}}
+    title={\ThemeExerciseIcon#1}
   ]
   \myBoxNoIndent
   \myExerciseList
@@ -327,10 +356,12 @@
 }
 
 % \myPart{编号}{标题}{子文件}：原书的“部分”页，排标题、登记到 part 级目录并引入子文件。
+% \etocsetlocaltop{part}：把 \minitocpart 的收集范围限定为「本部分」，只列本部分下的章。
 \NewDocumentCommand{\myPart}{mmm}
 {
   \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
   \addcontentsline{toc}{part}{{#1}\hspace{0.5cm}{#2}}
+  \etocsetlocaltop{part}
   \subfile{{#3}}
 }
 
@@ -339,27 +370,6 @@
 {
   \pagecolor{white}
   \color{black}
-  \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
-  \etocsetlocaltop{chapter}
-  \subfile{{#3}}
-}
-
-% \myPartGray：整页灰底黑字的部分页，排标题、登记目录并引入子文件。
-\NewDocumentCommand{\myPartGray}{mmm}
-{
-  \pagecolor{black!30!white}
-  \color{black}
-  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
-  \addcontentsline{toc}{part}{{#1}\hspace{0.5cm}{#2}}
-  \subfile{{#3}}
-}
-
-% \myPartGrayChapter：整页灰底黑字、按 chapter 级登记目录，并引入子文件。
-\NewDocumentCommand{\myPartGrayChapter}{mmm}
-{
-  \pagecolor{black!30!white}
-  \color{black}
-  \section*{\ThemeChapterTitleFont{#1}\hspace{0.5cm}{#2}}
   \addcontentsline{toc}{chapter}{{#1}\hspace{0.5cm}{#2}}
   \etocsetlocaltop{chapter}
   \subfile{{#3}}
@@ -418,7 +428,10 @@
 % \etocetoclocaltocmaketitle：去掉 etoc 自动生成的目录标题，标题改由 tcolorbox 的 title= 提供。
 \renewcommand{\etocetoclocaltocmaketitle}{}
 % \etocsetstyle{part}：part 级不进章内目录。
-\etocsetstyle{part}{}{}{}{}
+% part 级不需要在这里做任何配置：章内目录的范围由 \etocsetlocaltop{chapter} 限定，天然不含 part。
+% 曾经写过 \etocsetstyle{part}{}{}{}{} 和 \etocsetlevel{part}{6} 想「把 part 排除出章内目录」，
+% 实测两种写法都会让「第Ⅰ部分」条目在 **主目录** \tableofcontents 里整条消失（etoc 的样式/级别
+% 对主目录同样生效，只留一行空隙），所以已删除，不要加回来。
 % \etocsetstyle{chapter}：章级条目加粗，标题与页码分列两端。
 \etocsetstyle{chapter}
 {\smallskip}
@@ -440,20 +453,43 @@
 {\hspace{2em}\makebox[3em][l]{\etocnumber}\etocname\hfill\etocpage\par}
 {\smallskip}
 
-% \minitocbody：\etocsetnexttocdepth{3} 只对下一个目录生效，所以必须放在命令内部；\localtableofcontents 生成本章局部目录。
-\NewDocumentCommand { \minitocbody } { }
+% \minitocbody[深度]：\etocsetnexttocdepth 只对下一个目录生效，所以必须放在命令内部；\localtableofcontents 生成局部目录。
+% 参数是 book 类的 tocdepth 数值：0=列到章、1=列到节（章内目录用 3，部分页的章目录用 0）。
+\NewDocumentCommand { \minitocbody } { O{3} }
 {
-  \etocsetnexttocdepth{3}
+  \etocsetnexttocdepth{#1}
   \localtableofcontents
 }
+
+% \MinitocGapAbove / \MinitocGapBelow：章内目录盒子的上下间距，调这两个长度即可。
+% 为什么不用 tcolorbox 的 before skip/after skip：实测在 \section* 之后它们会被吞掉——
+% 两个盒子从 before skip=0pt 改成 200pt，框的位置一点没动（tcolorbox 内部用 \addvspace 且带前置判断）。
+% 所以盒子自身的 before/after skip 固定为 0，间距改由下面的 \vspace* 给：\vspace* 是硬间距，
+% 不会被页首丢弃、也不与相邻 glue 合并，改多少就动多少。
+\newlength{\MinitocGapAbove}
+\newlength{\MinitocGapBelow}
+\setlength{\MinitocGapAbove}{32pt}
+\setlength{\MinitocGapBelow}{42pt}
 
 % \minitoc：外面套一个盒子，盒子选 minitocbox 还是 minitocboxa6 由 theme 钩子 \ThemeMinitocBegin/End 决定（A4/A6 不同）。
 % 环境不能跨在 \ifx 两个分支上，否则编辑器和静态检查都会报“环境不匹配”。
 \NewDocumentCommand { \minitoc } { }
 {
+  \par\vspace*{\MinitocGapAbove}
   \ThemeMinitocBegin
   \minitocbody
   \ThemeMinitocEnd
+  \par\vspace*{\MinitocGapBelow}
+}
+
+% \minitocpart：部分页的章目录，只列本部分下的章（tocdepth=0），盒子与章内目录同一个。
+\NewDocumentCommand { \minitocpart } { }
+{
+  \par\vspace*{\MinitocGapAbove}
+  \ThemeMinitocBegin
+  \minitocbody[0]
+  \ThemeMinitocEnd
+  \par\vspace*{\MinitocGapBelow}
 }
 
 % ---- 15. 表格与目录盒子 ----
@@ -462,21 +498,19 @@
 \usepackage{longtable}
 \usepackage{booktabs}
 \ThemeTableTweaks
-% \newtcolorbox{minitocbox} 与 minitocboxa6：章内目录的灰底盒子；A6 版边距和字号更小。盒子落在灰底过渡页上，文字用黑色。
+% \newtcolorbox{minitocbox} 与 minitocboxa6：章内目录的盒子（白底、细边框）；A6 版边距和字号更小。
 % 环境名不带 @ 是因为 @ 在某些上下文里的 catcode 不是字母。
 \newtcolorbox{minitocbox}{
   breakable,
-  colback=black!30!white,
+  colback=white,
   colframe=gray!55!white,
   coltext=black,
   boxrule=0.5pt,
   arc=2mm,
   left=8pt,
   right=8pt,
-  top=4pt,
-  bottom=4pt,
-  before skip=1pt,
-  after skip=6pt,
+  top=15pt,
+  bottom=8pt,
   title={\bfseries\localcontentsname},
   fonttitle=\bfseries,
   coltitle=black,
@@ -488,17 +522,15 @@
 % A6 版：边距与字号都更小。
 \newtcolorbox{minitocboxa6}{
   breakable,
-  colback=black!30!white,
+  colback=white,
   colframe=gray!55!white,
   coltext=black,
   boxrule=0.5pt,
   arc=2mm,
   left=4pt,
   right=4pt,
-  top=2pt,
-  bottom=2pt,
-  before skip=3pt,
-  after skip=4pt,
+  top=5pt,
+  bottom=5pt,
   title={\large\bfseries\localcontentsname},
   fonttitle=\large\bfseries,
   coltitle=black,
@@ -506,6 +538,21 @@
   titlerule style=gray!30!white,
   attach title to upper,
   after title={\par\vspace{2pt}}
+}
+
+% 表格：结构（longtable + 四条横线）由 tools/md2tex.lua 生成，样式在这里定。
+% \TableSpaceAbove：表格上边线与上一段正文之间的空隙（原书 p30：15pt 左右）。
+% \myTableCaptionText{表题}：表格内部表题行的文字样式（加粗、居中由 \multicolumn 的 c 决定）。
+% 原书（p30 表2.1、p37 表2.2）的表题排在表格第一条横线之下、表头之上，跨掉所有列，
+% 所以它不是表格外面的一个段落，而是表格里的一行。
+% 注意：这里只能管"文字长什么样"。整行的 \multicolumn 必须由 tools/md2tex.lua 直接写出来——
+% 把 \multicolumn 包进带参数宏里会报 Misplaced \omit（宏被展开时对齐模板已经插入 \omit，太晚了）。
+\newlength{\TableSpaceAbove}
+\setlength{\TableSpaceAbove}{2pt}
+
+\NewDocumentCommand { \myTableCaptionText } { m }
+{
+  \mybold{#1}
 }
 
 % ---- 16. 目录样式（tocloft） ----

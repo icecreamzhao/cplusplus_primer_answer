@@ -53,6 +53,13 @@ build() {
     # 不再删除 .aux/.toc：保留上一次的交叉引用和目录，未改动的构建第 1 遍就收敛（省掉一整遍 ~20s）。
     # 第 0 遍的指纹取自现有文件，所以「没变化 = 1 遍」「页面位移 = 多编一遍」都能自动判定。
     local prev cur i
+    # 防御：写盘被截断会在 .aux/.toc 开头留下成片的 NUL，xelatex 会报上百个 "invalid character"
+    for f in "$target.aux" "$target.toc" "$target.out"; do
+        if [ -f "$f" ] && ! cmp -s "$f" <(tr -d '\000' < "$f"); then
+            echo "=== $f 含 NUL 字节（上次写入被截断），已删除重建 ==="
+            rm -f "$f"
+        fi
+    done
     # --fresh：先删掉 .aux/.toc 从零编（页数可复现，代价是多一遍）
     [ "$FRESH" = 1 ] && rm -f "$target.aux" "$target.toc" "$target.out"
     prev=$(cat "$target.toc" "$target.aux" 2>/dev/null | md5sum)
@@ -96,6 +103,13 @@ if [ "$FMTCHECK" = 1 ]; then
         tex-fmt -c styles/core.tex book/*.tex book.tex book-a6.tex \
             || { echo "=== 格式化检查失败：跑 tex-fmt -w styles/core.tex book/*.tex book.tex book-a6.tex ==="; exit 1; }
     fi
+fi
+
+# 括号用法检查也放在编译前：md 里成百上千个括注，配错肉眼很难发现，而检查只要 0.1 秒。
+# 规则：英文/代码内容用半角 ()，中文内容用全角（），且左右必须同宽。
+if [ "$GATE" = 1 ]; then
+    echo "=== 检查 md 括号用法 ==="
+    python3 tools/check_md.py md/*.md || { echo "=== 括号检查失败 ==="; exit 1; }
 fi
 
 gen_md
