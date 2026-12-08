@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""检查书稿 md 的两类问题，有违规就报错退出。
+
+规则（2026-12-08 定）：
+  1. 括号必须成对、类型一致（全角配全角、半角配半角），不许左边全角右边半角；
+  2. 括号里是英文/代码就用半角 ()，是中文就用全角（）。
+
+只检查正文：围栏代码块整块跳过，行内代码先换成哨兵字符再判断，
+所以代码里的括号不会被误报（数组下标、函数调用、lambda 等都不受影响）。
+
+第二类：C++ 代码块的本体（去掉注释、字符串、字符字面量后）里出现非 ASCII 字符。
+         代码里的全角逗号之类会被 Pygments 判成 Error token，其样式自带红色边框，
+         PDF 里就会画出一个红框；中文写在注释里是正常的，不算违规。
+
+用法: python3 tools/check_md.py md/*.md      # 有违规时退出码 1
+"""
+import re
+import sys
+import pathlib
+
+# 汉字与中文标点：判"这句话是中文"的依据。全角括号本身不算，避免嵌套时误判。
+HAN = re.compile(r"[\u4e00-\u9fff\u3001\u3002\uff0c\uff1a\uff1b\uff01\uff1f"
+                 r"\u201c\u201d\u300a\u300b\u3008\u3009]")
+SENT = "\x01"          # 行内代码的占位符，非汉字，也不参与配对
+
+
+def split_fences(text):
+    """去掉围栏代码块，返回正文行（保留行号）。"""
+    out = []
+    in_fence = False
+    for lineno, line in enumerate(text.split("\n"), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append((lineno, line))
+    return out
+
+
+def check_file(path):
+    """返回违规列表 [(行号, 说明, 片段)]。"""
+    problems = []
+    for lineno, line in split_fences(path.read_text(encoding="utf-8")):
+        masked = re.sub(r"`[^`]*`", SENT, line)
+        stack = []
+        for i, ch in enumerate(masked):
+            if ch in "（(":
+                stack.append((ch, i))
+            elif ch in "）)":
+                if not stack:
+                    problems.append((lineno, "多余的右括号", line.strip()[:60]))
+                    continue
+                op, oi = stack.pop()
+                inner = re.sub(r"[（）()]", "", masked[oi + 1:i])
+                has_cjk = bool(HAN.search(inner))
+                if (op == "（") != (ch == "）"):
+                    problems.append((lineno, f"括号类型不一致（{op} ↔ {ch}）",
+                                     line[max(0, oi - 12):i + 8].strip()))
+                elif op == "（" and not has_cjk:
+                    problems.append((lineno, "全角括号里是英文，应改半角",
+                                     masked[oi:i + 1][:60]))
+                elif op == "(" and has_cjk:
+                    problems.append((lineno, "半角括号里是中文，应改全角",
+                                     masked[oi:i + 1][:60]))
+        for op, oi in stack:
+            problems.append((lineno, f"未闭合的 {op}", line[max(0, oi - 15):oi + 35].strip()))
+    return problems
+
+
+
+
+# ---- 第二类检查：C++ 代码块本体里的非 ASCII 字符 ----
+
+def code_body(line, in_block):
+    """返回该行的代码本体（去掉字符串、字符字面量、注释）与新的块注释状态。"""
+    out = []
+    i, n = 0, len(line)
+    while i < n:
+        if in_block:
+            j = line.find("*/", i)
+            if j < 0:
+                return "".join(out), in_block
+            in_block = False
+            i = j + 2
+            continue
+        c = line[i]
+        if c in "\"'":
+            i += 1
+            while i < n and line[i] != c:
+                i += 2 if line[i] == "\\" else 1
+            i += 1
+            continue
+        if line.startswith("//", i):
+            break
+        if line.startswith("/*", i):
+            in_block = True
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), in_block
+
+
+SKIP_MARK = re.compile(r"^<!--\s*code-ascii-check:\s*off\s*-->$")
+
+
+def check_code_ascii(path):
+    """只看 cpp / c++ 围栏；{=latex} 这类原样块跳过。
+
+    要在某个代码块里故意留非 ASCII 字符（例如演示"注释界定符不能嵌套"那段），
+    就在这个围栏前一行写 <!-- code-ascii-check: off -->，只影响紧跟的那一块。
+    """
+    problems = []
+    in_fence, in_block, lang = False, False, ""
+    pending_skip, skip_now = False, False
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            if in_fence:
+                in_fence, in_block, skip_now = False, False, False
+            else:
+                in_fence = True
+                lang = stripped[3:].strip().lower()
+                skip_now = pending_skip
+                pending_skip = False
+            continue
+        if SKIP_MARK.match(stripped):
+            pending_skip = True
+            continue
+        if not in_fence or skip_now or lang not in ("cpp", "c++"):
+            continue
+        body, in_block = code_body(line, in_block)
+        for ch in body:
+            if ord(ch) > 127:
+                problems.append((lineno, f"代码里有非 ASCII 字符 {ch!r}（U+{ord(ch):04X}）",
+                                 line.strip()[:60]))
+                break
+    return problems
+
+def main(argv):
+    files = [pathlib.Path(a) for a in argv[1:]]
+    if not files:
+        print("用法: python3 tools/check_md.py md/*.md")
+        return 2
+    total = 0
+    for f in files:
+        problems = check_file(f) + check_code_ascii(f)
+        if problems:
+            total += len(problems)
+            print(f"{f}: {len(problems)} 处违规")
+            for lineno, msg, frag in problems[:40]:
+                print(f"  L{lineno}: {msg}  …{frag}…")
+    if total:
+        print(f"结论: 失败（{total} 处违规）")
+        return 1
+    print(f"结论: 通过（{len(files)} 个文件：括号用法 + 代码字符集）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
