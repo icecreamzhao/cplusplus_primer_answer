@@ -362,6 +362,12 @@ function Image(el)
 end
 
 -- 原生 *文字* / _文字_ → 与 .italic 同一条命令（汉字排楷体，西文真斜体）
+-- Strong 是原生 **x** 解析出的节点：与 Span 的 .bold 收敛到同一个 \mybold，
+-- 这样 md 里写 **x** 和 [x]{.bold} 得到的排版完全一致，不必再手写 span。
+function Strong(el)
+  return rawinline("\\mybold{" .. inlines_tex(el.content) .. "}")
+end
+
 -- Emph 是原生 *x* 或 _x_ 解析出的节点。这里与 Span 的 .italic 用同一个宏，
 -- 保证两种写法视觉一致：汉字由 \myitalic 排成楷体，西文仍是真斜体。
 function Emph(el)
@@ -548,6 +554,11 @@ local function cell_parts(cell)
           codelen = math.max(codelen, #inl.text)
         elseif inl.t == "RawInline" then
           local inner = inl.text:match("^\\inlcpp{(.*)}$")
+          if not inner then
+            -- 含花括号的代码退化成 \verb|...|（不能放进 \inlcpp 的参数），
+            -- 宽度估算同样要把它当代码，否则含 { 的那列会被算窄、表格溢出
+            inner = inl.text:match("^\\verb|(.*)|$") or inl.text:match("^\\verb.(.*).$")
+          end
           if inner then
             text[#text + 1] = inner
             codelen = math.max(codelen, #inner)
@@ -604,7 +615,7 @@ local function table_tex(tbl, cap)
       fr[i] = math.max(0.18, (w[i] or 1) / sumw)
       -- 代码列还要留够放最长那一段代码的宽度：等宽 0.6em/字，版心约 41em 宽
       if cmax[i] and cmax[i] > 0 then
-        fr[i] = math.max(fr[i], math.min(0.40, cmax[i] * 0.0146 + 0.03))
+        fr[i] = math.max(fr[i], math.min(0.62, cmax[i] * 0.017 + 0.035))
       end
       sumf = sumf + fr[i]
     end

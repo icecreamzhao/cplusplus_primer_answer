@@ -8,6 +8,13 @@
 只检查正文：围栏代码块整块跳过，行内代码先换成哨兵字符再判断，
 所以代码里的括号不会被误报（数组下标、函数调用、lambda 等都不受影响）。
 
+第三类：围栏 div（::: {.tip …}）必须闭合。漏一个 ::: 时 pandoc 不报错，而是把整行
+        当普通段落印出来（"::: {.sidebar title=…}" 会原样出现在 PDF 里），且它后面的
+        内容全部失去框样式——2026-12-10 在 ch_02 的"关键概念：某些符号有多重含义"上出现过。
+
+第四类：md 表格必须有分隔行（| :--- | :--- |）。缺了 pandoc 根本不生成 Table 节点，
+        整张表退化成一行行带竖线的正文（表 3.3/3.5/3.7 曾这样印出来）。
+
 第二类：C++ 代码块的本体（去掉注释、字符串、字符字面量后）里出现非 ASCII 字符。
          代码里的全角逗号之类会被 Pygments 判成 Error token，其样式自带红色边框，
          PDF 里就会画出一个红框；中文写在注释里是正常的，不算违规。
@@ -137,6 +144,64 @@ def check_code_ascii(path):
                 break
     return problems
 
+# ---- 第三类：围栏 div 是否闭合 ----
+
+
+def check_divs(path):
+    problems = []
+    depth = 0
+    openers = []
+    in_fence = False
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        st = line.strip()
+        if st.startswith(":::") and st != ":::":
+            depth += 1
+            openers.append(lineno)
+        elif st == ":::":
+            if depth == 0:
+                problems.append((lineno, "多余的 ::: 闭合", ""))
+            else:
+                depth -= 1
+                openers.pop()
+    for lineno in openers:
+        problems.append((lineno, "围栏 div 未闭合（缺一行 :::），PDF 里会把这行当正文印出来", ""))
+    return problems
+
+
+# ---- 第四类：表格缺分隔行 ----
+
+
+SEP_ROW = re.compile(r"^\|[\s:|-]+\|$")
+
+
+def check_tables(path):
+    problems = []
+    lines = path.read_text(encoding="utf-8").split("\n")
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            i += 1
+            continue
+        if not in_fence and line.lstrip().startswith("|"):
+            j = i
+            while j + 1 < len(lines) and lines[j + 1].lstrip().startswith("|"):
+                j += 1
+            if j > i and not SEP_ROW.match(lines[i + 1].strip()):
+                problems.append((i + 1, "表格缺分隔行（| :--- | :--- |），会退化成正文", line.strip()[:50]))
+            i = j + 1
+            continue
+        i += 1
+    return problems
+
+
 def main(argv):
     files = [pathlib.Path(a) for a in argv[1:]]
     if not files:
@@ -144,7 +209,8 @@ def main(argv):
         return 2
     total = 0
     for f in files:
-        problems = check_file(f) + check_code_ascii(f)
+        problems = (check_file(f) + check_code_ascii(f)
+                    + check_divs(f) + check_tables(f))
         if problems:
             total += len(problems)
             print(f"{f}: {len(problems)} 处违规")
@@ -153,7 +219,7 @@ def main(argv):
     if total:
         print(f"结论: 失败（{total} 处违规）")
         return 1
-    print(f"结论: 通过（{len(files)} 个文件：括号用法 + 代码字符集）")
+    print(f"结论: 通过（{len(files)} 个文件：括号用法 + 代码字符集 + div 闭合 + 表格分隔行）")
     return 0
 
 
