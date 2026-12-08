@@ -10,7 +10,12 @@
     - 标题：以节号开头（3.2.2）、或 小结/术语表、或字号明显偏大且行首顶格；
     - 代码：x0 右移 ≥3.5mm 且 ASCII 占比 >0.6（正文中文，代码英文）；
     - 代码缩进：相对本块最小 x0 的偏移，按 indent-unit 量化成 4 空格；
-    - 表格：连续多行出现"左列 x0 ≈ 正文、右列 x0 ≈ 正文+40mm"的双簇结构。
+    - 表格：以题注"表 N.N："（必须带冒号，正文里的"表3.1列出了…"不算）为入口整块圈出；
+    - 标注框：行框周围底色亮度 ≤240 即灰底框（白纸 255，Note/Tip/WARNING 约 211-225），
+      连续灰底行成组；标签在框内左侧或紧贴框下沿（Note/Tip/WARNING/警告/提示/N.N节练习），
+      标签行本身在白底上，靠"短行 + x0 明显偏左"认；整行没识别出来时把左侧窄条再 OCR 一次；
+    - 框内文字一律不参与"标题/代码"判定——书里的小标题顶到版心左边界且没有灰底，
+      灰底缩进的是框内正文，两者用"底色 + x0"两个特征区分，不能只看缩进。
 
 用法：
     python3 tools/ocr_to_md.py 103-106 --page-offset 26 --cache /tmp/ocrcache
@@ -28,17 +33,21 @@ import ocr_lib
 from page_ocr import DEFAULT_PDF, is_blank, parse_pages, render
 
 MM = 25.4
-SECNUM = re.compile(r"^(\d+(?:\.\d+){1,3})\s*(\S.*)$")
+SECNUM = re.compile(r"^(\d+(?:\.\d+){1,2})\s+(\S.{0,23})$")
 SPECIAL_HEAD = {"小结", "术语表"}
 BOX_LABEL = re.compile(r"^(Note|WARNING|注意|提示|建议|练习\s*\d|读者请注意)")
 
 
+_PNG = {}          # page -> 渲染图路径（标签条二次识别要用）
+
+
 def ocr_page(pdf, page, tmp, dpi, cache=None):
     """返回 [{x0,x1,y0,y1,h,text,conf}]（毫米，页面左上为原点）。"""
-    cpath = pathlib.Path(cache) / f"p{page:04d}.json" if cache else None
+    cpath = pathlib.Path(cache) / f"p{page:04d}-v2.json" if cache else None
     if cpath and cpath.exists():
         return json.loads(cpath.read_text())
     png = render(pdf, page, tmp, dpi)
+    _PNG[page] = str(png)
     if is_blank(png):
         rows = []
     else:
@@ -51,6 +60,7 @@ def ocr_page(pdf, page, tmp, dpi, cache=None):
         for r in rows:
             r["h"] = r["y1"] - r["y0"]
             r["ink"] = _ink_ratio(png, r, dpi)
+            r["bg"] = _bg_mean(png, r, dpi)
     if cpath:
         cpath.parent.mkdir(parents=True, exist_ok=True)
         cpath.write_text(json.dumps(rows, ensure_ascii=False))
@@ -75,6 +85,33 @@ def _ink_ratio(png, row, dpi):
 
 
 _IMG_CACHE = {}
+
+
+def _bg_mean(png, row, dpi):
+    """行框周围的底色亮度：灰底框（Note/Tip/WARNING/练习）≈215-225，白纸 255。"""
+    from PIL import Image
+    im = _IMG_CACHE.get(str(png)) or Image.open(png).convert("L")
+    _IMG_CACHE[str(png)] = im
+    W, H = im.size
+    pad_x = int(6 / MM * dpi)
+    pad_y = int(0.6 / MM * dpi)
+    x0 = max(0, int(row["x0"] / MM * dpi) - pad_x)
+    x1 = min(W, int(row["x1"] / MM * dpi) + pad_x)
+    y0 = max(0, int(row["y0"] / MM * dpi) - pad_y)
+    y1 = min(H, int(row["y1"] / MM * dpi) + pad_y)
+    if x1 <= x0 or y1 <= y0:
+        return 255
+    hist = im.crop((x0, y0, x1, y1)).histogram()
+    bright = [(i, c) for i, c in enumerate(hist) if i >= 200 and c]
+    total = sum(c for _, c in bright)
+    if not total:
+        return 0
+    seen = 0
+    for i, c in bright:            # 只统计背景像素的亮度中位数，避开字
+        seen += c
+        if seen >= total / 2:
+            return i
+    return 255
 
 
 def ascii_ratio(s):
@@ -118,27 +155,158 @@ def body_metrics(rows):
     return mode([r["x0"] for r in prose]), median([r["h"] for r in prose])
 
 
+TINT_MAX = 240                      # 底色低于此值 = 在灰底框里
+LABEL_RE = re.compile(r"^(Note|Tip|WARNING|注意|提示|警告|建议[：:].*|\d+(?:\.\d+)*\s*节练习)$")
+LABEL_MAP = {
+    "note": (".notice", "说明"),
+    "tip": (".tip", "提示"),
+    "warning": (".caution", "警告"),
+    "注意": (".tip", "提示"),
+    "提示": (".tip", "提示"),
+    "警告": (".caution", "警告"),
+}
+
+
+def box_label_of(t):
+    """框标签 → (类名, 中文标题)；练习返回 exercise。"""
+    t = t.strip()
+    m = re.match(r"^(\d+(?:\.\d+)*)\s*节练习$", t)
+    if m:
+        return ".exercise", f"{m.group(1)} 节练习"
+    key = t.lower() if t.isascii() else t
+    return LABEL_MAP.get(key)
+
+
+_CTX = {}          # pdf / tmp / dpi：命中缓存时没有渲染图，需要时才补渲染
+
+
+def _png_for(page):
+    if page in _PNG:
+        return _PNG[page]
+    if not _CTX:
+        return None
+    png = render(_CTX["pdf"], page, _CTX["tmp"], _CTX["dpi"])
+    _PNG[page] = str(png)
+    return str(png)
+
+
+def label_from_strip(png, rows, start, end, body_x, interior_x, body_h, dpi):
+    """框标签有时整行没被识别（Tip 这种小字 + 图标的），单独把左侧窄条再 OCR 一次。"""
+    if not png:
+        return None
+    from PIL import Image
+    im = Image.open(png).convert("L")
+    W, H = im.size
+    y0 = int(max(0, rows[start]["y0"] - body_h * 1.5) / MM * dpi)
+    y1 = int(min(im.size[1], rows[end]["y1"] + body_h * 2.0) / MM * dpi)
+    x0 = int(max(0, body_x - 2) / MM * dpi)
+    x1 = int(min(W, interior_x - 1) / MM * dpi)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    import tempfile as _tf
+    strip = pathlib.Path(_tf.mkdtemp()) / "label.png"
+    im.crop((x0, y0, x1, y1)).resize(((x1 - x0) * 2, (y1 - y0) * 2)).save(strip)
+    hits = ocr_lib.paddle_batch([str(strip)]).get(str(strip), [])
+    for ln in hits:
+        t = ln["text"].strip()
+        if len(t) <= 14 and box_label_of(t):
+            return box_label_of(t)
+    return None
+
+
+def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400):
+    """灰底框成组：连续灰底行 + 紧邻的短标签行（标签在白底上，靠 x0 偏左识别）。"""
+    def tinted(k):
+        # 表格行也有灰底（隔行底纹），先排除掉，否则整张表会被当成一个框
+        return k not in skip and rows[k].get("bg", 255) <= TINT_MAX
+
+    def label_like(k):
+        t = rows[k]["text"].strip()
+        return len(t) <= 14 and box_label_of(t) is not None
+
+    boxes, i, n, used = [], 0, len(rows), set()
+    while i < n:
+        if not tinted(i):
+            i += 1
+            continue
+        j = i
+        while j + 1 < n:
+            if tinted(j + 1) and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6:
+                j += 1
+            elif (not tinted(j + 1) and label_like(j + 1) and j + 2 < n
+                  and tinted(j + 2) and rows[j + 2]["y0"] - rows[j + 1]["y1"] < body_h * 1.6):
+                j += 2            # 标签压在框中间（Note/Tip 常这样），跳过它继续
+            else:
+                break
+        # 标签行：框前后各两行内的短行，且 x0 明显在框内文字左侧
+        interior_x = min(r["x0"] for r in rows[i:j + 1])
+        label, label_i = None, None
+        # 框标签在书里一律贴框的下沿（WARNING/Note/Tip 都在左下），先看下方两行，
+        # 再看上方两行；命中第一个就停——否则会把下一个框的"练习"标签吞进来。
+        for k in (list(range(i, j + 1))          # 标签常压在框中间（Note/Tip）
+                  + list(range(j + 1, min(n, j + 3)))
+                  + list(range(max(0, i - 2), i))):
+            r = rows[k]
+            t = r["text"].strip()
+            inside = i <= k <= j
+            if len(t) <= 14 and (inside or r["x0"] < interior_x - 4) and box_label_of(t):
+                label, label_i = box_label_of(t), k
+                break
+        if not label:
+            label = label_from_strip(png, rows, i, j, body_x, interior_x, body_h, dpi)
+        body = [r for k, r in enumerate(rows[i:j + 1]) if r["text"].strip()]
+        start = min(i, label_i if label_i is not None else i)
+        end = max(j, label_i if label_i is not None else j)
+        used.update(range(start, end + 1))
+        boxes.append({"start": start, "end": end,
+                      "cls": label[0] if label else None,
+                      "title": label[1] if label else None,
+                      "rows": body})
+        i = j + 1
+
+    # 练习框：书中是白底 + 顶栏标签（"3.1 节练习"），没有灰底，只能按标签找
+    for k, r in enumerate(rows):
+        if (k in used or k in skip or r.get("kind") != "boxlabel"
+                or not EX_HEAD.match(r["text"].strip())):
+            continue
+        j = k
+        while j + 1 < n and rows[j + 1]["kind"] in ("body", "indent") \
+                and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6:
+            j += 1
+        boxes.append({"start": k, "end": j, "cls": ".exercise",
+                      "title": r["text"].strip().replace("节练习", " 节练习"),
+                      "rows": [rows[x] for x in range(k, j + 1)]})
+        used.update(range(k, j + 1))
+    boxes.sort(key=lambda b: b["start"])
+    return boxes
+
+
 def classify(rows, body_x, body_h, ink_med=0.0):
     for r in rows:
         t = r["text"].strip()
         r["kind"] = "body"
+        r["boxed"] = r.get("bg", 255) <= TINT_MAX
         m = SECNUM.match(t)
-        if m and r["x0"] <= body_x + 1.5 and (r["h"] >= body_h * 1.1 or len(t) < 40):
+        if m and not r["boxed"] and r["x0"] <= body_x + 1.5 and (r["h"] >= body_h * 1.1 or len(t) < 40):
             # 3.1 → 一级，3.2.2 → 二级（本书章节号层级 = 点的个数）
             r["kind"] = "h%d" % max(1, m.group(1).count("."))
             continue
-        if t in SPECIAL_HEAD and r["x0"] <= body_x + 1.5:
+        if t in SPECIAL_HEAD and not r["boxed"] and r["x0"] <= body_x + 1.5:
             r["kind"] = "h1"
             continue
+        if EX_HEAD.match(t) and r["x0"] <= body_x + 2:
+            r["kind"] = "boxlabel"
+            continue
         starts_quote = t[:1] in "\"“'‘（(《"
-        if (ink_med and len(t) <= 26 and r.get("ink", 0) > ink_med * 1.22
-                and r["x0"] <= body_x + 1.5 and not t.endswith("。") and not starts_quote):
+        if (ink_med and len(t) <= 24 and r.get("ink", 0) > ink_med * 1.25
+                and not r["boxed"] and r["x0"] <= body_x + 1.5
+                and t[-1] not in "。：:，、；" and not starts_quote):
             r["kind"] = "h3"      # 粗体短行 = 无编号小标题
             continue
         if BOX_LABEL.match(t) and r["x0"] > body_x:
             r["kind"] = "boxlabel"
             continue
-        if r["x0"] > body_x + 3.5:
+        if r["x0"] > body_x + 3.5 and not r["boxed"]:
             far_right = r["x0"] > body_x + 30
             deep = r["x0"] > body_x + 5.5
             looks_code = (ascii_ratio(t) > 0.6 or t.startswith("//") or far_right or deep) and \
@@ -146,15 +314,13 @@ def classify(rows, body_x, body_h, ink_med=0.0):
             if looks_code:
                 r["kind"] = "code"
                 continue
-        if r["h"] >= body_h * 1.22 and r["x0"] <= body_x + 1.5 and len(t) < 36:
-            r["kind"] = "h3"      # 无编号的小标题（如"每个名字都需要独立的 using 声明"）
-            continue
         if r["x0"] > body_x + 2.0:
             r["kind"] = "indent"
     return rows
 
 
-CAPTION = re.compile(r"^表\s*\d+\.\d+")
+CAPTION = re.compile(r"^表\s*\d+\.\d+\s*[：:]")
+EX_HEAD = re.compile(r"^\d+(?:\.\d+)*\s*节练习$")
 
 
 def table_region(rows, i, body_x, body_h):
@@ -217,7 +383,7 @@ def _join_bucket(bucket):
     return [merged]
 
 
-def build_md(pages, rows_by_page, body_x, body_h, page_offset=None):
+def build_md(pages, rows_by_page, body_x, body_h, page_offset=None, dpi=400):
     out = []
     for p in pages:
         rows = rows_by_page[p]
@@ -233,6 +399,17 @@ def build_md(pages, rows_by_page, body_x, body_h, page_offset=None):
             if deltas:
                 indent_unit = min(deltas)
 
+        table_rows = set()
+        for k, r in enumerate(rows):
+            if CAPTION.match(r["text"].strip()):
+                table_rows.update(range(k, table_region(rows, k, body_x, body_h)))
+        boxes = detect_boxes(rows, body_x, body_h, skip=frozenset(table_rows),
+                             png=_png_for(p), dpi=dpi)
+        box_at = {b["start"]: b for b in boxes}
+        in_box = set()
+        for b in boxes:
+            in_box.update(range(b["start"], b["end"] + 1))
+
         para, code = [], []
         i = 0
         prev_bottom = None
@@ -247,6 +424,21 @@ def build_md(pages, rows_by_page, body_x, body_h, page_offset=None):
                 para = []
 
         while i < len(rows):
+            if i in box_at:
+                flush()
+                b = box_at[i]
+                body = [rr["text"].strip() for rr in b["rows"] if rr["text"].strip()]
+                text = ocr_lib.reflow(body) if body else ""
+                if b["cls"]:
+                    out.append(f'::: {{{b["cls"]} title="{b["title"]}"}}\n{text}\n:::\n')
+                else:
+                    out.append(f"<!-- 灰色框但没认出标签，请人工判断类型 -->\n{text}\n")
+                prev_bottom = rows[min(b["end"], len(rows) - 1)]["y1"]
+                i = b["end"] + 1
+                continue
+            if i in in_box:            # 已经被框吃掉
+                i += 1
+                continue
             r = rows[i]
             kind, t = r["kind"], r["text"].strip()
             # 表格区：表题之后的整块圈出来（列宽/合并要人判断，不硬转）
@@ -295,6 +487,7 @@ def main():
 
     pages = parse_pages(a.pages)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="ocrmd-"))
+    _CTX.update(pdf=a.pdf, tmp=tmp, dpi=a.dpi)
     rows_by_page = {}
     for p in pages:
         rows_by_page[p] = ocr_page(a.pdf, p, tmp, a.dpi, cache=a.cache)
@@ -312,7 +505,7 @@ def main():
                            if r.get("ink") and ascii_ratio(r["text"]) < 0.45])
         classify(rows_by_page[p], body_x, body_h, page_ink)
         rows_by_page[p] = merge_same_line(rows_by_page[p])
-    md = build_md(pages, rows_by_page, body_x, body_h, a.page_offset)
+    md = build_md(pages, rows_by_page, body_x, body_h, a.page_offset, dpi=a.dpi)
 
     if a.out:
         pathlib.Path(a.out).write_text(md)
