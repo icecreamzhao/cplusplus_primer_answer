@@ -33,7 +33,7 @@ import ocr_lib
 from page_ocr import DEFAULT_PDF, is_blank, parse_pages, render
 
 MM = 25.4
-SECNUM = re.compile(r"^(\d+(?:\.\d+){1,2})\s+(\S.{0,23})$")
+SECNUM = re.compile(r"^(\d+(?:\.\d+){1,2})\s*(\S.{0,23})$")
 SPECIAL_HEAD = {"小结", "术语表"}
 BOX_LABEL = re.compile(r"^(Note|WARNING|注意|提示|建议|练习\s*\d|读者请注意)")
 
@@ -287,7 +287,8 @@ def classify(rows, body_x, body_h, ink_med=0.0):
         r["kind"] = "body"
         r["boxed"] = r.get("bg", 255) <= TINT_MAX
         m = SECNUM.match(t)
-        if m and not r["boxed"] and r["x0"] <= body_x + 1.5 and (r["h"] >= body_h * 1.1 or len(t) < 40):
+        secnumish = bool(m) and not t.endswith("。") and "（第" not in t and not t.startswith(m.group(1) + "节")
+        if m and secnumish and not r["boxed"] and r["x0"] <= body_x + 1.5:
             # 3.1 → 一级，3.2.2 → 二级（本书章节号层级 = 点的个数）
             r["kind"] = "h%d" % max(1, m.group(1).count("."))
             continue
@@ -298,7 +299,8 @@ def classify(rows, body_x, body_h, ink_med=0.0):
             r["kind"] = "boxlabel"
             continue
         starts_quote = t[:1] in "\"“'‘（(《"
-        if (ink_med and len(t) <= 24 and r.get("ink", 0) > ink_med * 1.25
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in t)
+        if (ink_med and has_cjk and len(t) <= 24 and r.get("ink", 0) > ink_med * 1.25
                 and not r["boxed"] and r["x0"] <= body_x + 1.5
                 and t[-1] not in "。：:，、；" and not starts_quote):
             r["kind"] = "h3"      # 粗体短行 = 无编号小标题
