@@ -385,10 +385,13 @@ def _join_bucket(bucket):
     return [merged]
 
 
-def build_md(pages, rows_by_page, body_x, body_h, page_offset=None, dpi=400):
+def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
+    """metrics: 每页的 (正文左边距, 行高)。书是双面印刷，左右页版心差 ~4mm，
+    必须逐页算——用全书一个值时，少的那一侧的粗体小标题会被当成缩进正文吞掉。"""
     out = []
     for p in pages:
         rows = rows_by_page[p]
+        body_x, body_h = metrics[p]
         if page_offset:
             out.append(f"\n<!-- page {p - page_offset} -->\n")
         if not rows:
@@ -500,14 +503,16 @@ def main():
         rows_by_page[p] = split_furniture(rows_by_page[p], page_h)
 
     all_rows = [r for p in pages for r in rows_by_page[p]]
-    body_x, body_h = body_metrics(all_rows)
+    metrics = {p: body_metrics(rows_by_page[p]) for p in pages}
+    body_x = median([m[0] for m in metrics.values()])
+    body_h = median([m[1] for m in metrics.values()])
     for p in pages:
         # 墨密度基准按页算：不同页的代码/正文比例差别大，用全书中位数会飘
         page_ink = median([r.get("ink", 0.0) for r in rows_by_page[p]
                            if r.get("ink") and ascii_ratio(r["text"]) < 0.45])
-        classify(rows_by_page[p], body_x, body_h, page_ink)
+        classify(rows_by_page[p], *metrics[p], page_ink)
         rows_by_page[p] = merge_same_line(rows_by_page[p])
-    md = build_md(pages, rows_by_page, body_x, body_h, a.page_offset, dpi=a.dpi)
+    md = build_md(pages, rows_by_page, metrics, a.page_offset, dpi=a.dpi)
 
     if a.out:
         pathlib.Path(a.out).write_text(md)
