@@ -13,3 +13,6 @@ cpp_primer_zh/book/content/**/*.gen.tex
 _minted-*/
 *.pyg
 __pycache__/
+
+# 原书扫描件（版权 + 体积，不入库；OCR 处理时放在 pdf/ 下）
+pdf/

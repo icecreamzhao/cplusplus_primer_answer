@@ -1,2 +1,1 @@
-pdf/Cpp_primer_5th_ch.pdf filter=lfs diff=lfs merge=lfs -text
-pdf/Cpp_primer_5th_en.pdf filter=lfs diff=lfs merge=lfs -text
+# pdf/ 下的原书扫描件已不入库（见 .gitignore），原来的 LFS 规则随之废弃。
