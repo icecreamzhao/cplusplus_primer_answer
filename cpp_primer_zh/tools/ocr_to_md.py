@@ -29,8 +29,10 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 import tempfile
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ocr_lib
@@ -225,7 +227,8 @@ def label_from_strip(png, rows, start, end, body_x, interior_x, body_h, dpi):
 VL = {"on": False, "model": os.environ.get("VL_MODEL", "gemma4-12b"),
       "ssh": "",                                   # 留空=直连；填了才走 ssh curl
       "base": "http://127.0.0.1:8091/v1", "key": "", "profile": "qwen4",
-      "zoom": 2, "timeout": 300, "cache_path": None, "cache": {}}
+      "zoom": 2, "timeout": 600, "cache_path": None, "cache": {},
+      "fb_model": None, "fb_cache": {}, "fb_path": None}
 
 
 def load_vl_profile(name):
@@ -268,6 +271,11 @@ VL_LABELS = [
 ]
 
 
+# 标签一定以这些词开头；不是这些词开头、又长又带标点的，多半是模型把框内正文抄出来了
+LABEL_PREFIX = re.compile(
+    r"^\s*(note|tip|warning|建议|关键概念|术语|最佳实践|提示|注意|练习|小结|术语表)", re.I)
+
+
 def _map_vl(line):
     """视觉模型返回的一行 → (类别, 标题)。
     缓存文件里可能是旧版本写下的 [类别, 标题] 数组（JSON 把 tuple 变成 list），
@@ -280,21 +288,24 @@ def _map_vl(line):
     if not line or line.upper() == "NONE":
         return None
     for rx, (cls, title) in VL_LABELS:
-        if rx.search(line):
+        if rx.search(line) and len(line) <= 26:
             return (cls, title or line)
+    # 不是标签开头、又长又带标点 → 模型抄了正文第一行，丢掉
+    if not LABEL_PREFIX.match(line) and (len(line) > 14 or re.search(r"[。，；：、！？]", line)):
+        return None
     # 认不出类型但有文字：本书这种自定义标题的框都是 sidebar
     return (".sidebar", line) if len(line) <= 30 else None
 
 
-def _vl_ask(img_path):
+def _vl_ask(img_path, model=None):
     """把裁图发给 llama-swap（OpenAI 兼容），返回标签文字。失败返回 None。"""
     try:
         b64 = base64.b64encode(pathlib.Path(img_path).read_bytes()).decode()
-        req = {"model": VL["model"],
+        req = {"model": model or VL["model"],
                "messages": [{"role": "user", "content": [
                    {"type": "text", "text": VL_PROMPT},
                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}]}],
-               "max_tokens": 300, "temperature": 0}
+               "max_tokens": 1200, "temperature": 0}
         url = VL["base"].rstrip("/") + "/chat/completions"
         body = json.dumps(req).encode()
         if VL["ssh"]:                       # 远端端点才走 ssh
@@ -312,9 +323,11 @@ def _vl_ask(img_path):
         d = json.loads(out)
         msg = d["choices"][0]["message"]
         text = (msg.get("content") or "").strip()
-        if not text:                      # 有的模型把话都放在 reasoning 里
-            text = (msg.get("reasoning_content") or "").strip()
-        return text
+        if not text:
+            # 思考型模型偶尔只吐 reasoning（"The user wants me to identify…"），
+            # 那不是标签，宁可不认也别造一个假标签出来
+            print("  [vl] content 为空（只有 reasoning），当作没认出来", file=sys.stderr)
+        return text or None
     except Exception as e:                # 网络/模型不可用不能拖垮整轮识别
         print(f"  [vl] 调用失败：{e}", file=sys.stderr)
         return None
@@ -341,21 +354,39 @@ def vl_label(png, rows, start, body_x, body_h, dpi, page):
         crop = crop.resize((crop.width * VL["zoom"], crop.height * VL["zoom"]),
                            Image.LANCZOS)
     crop.save(tmp)
+    t0 = time.time()
     raw = _vl_ask(tmp)
+    dt = time.time() - t0
     line = (raw or "").splitlines()[0] if raw else ""
     VL["cache"][key] = line                # 存原始回答，映射在读取时做
     res = _map_vl(line)
     if res:
-        print(f"  [vl] p{page} → {res[0]} 「{res[1]}」", file=sys.stderr)
+        print(f"  [vl] p{page} → {res[0]} 「{res[1]}」 {dt:.1f}s", file=sys.stderr)
+    elif not VL["fb_model"]:
+        print(f"  [vl] p{page} → 未识别（{line[:20]!r}, {dt:.1f}s）", file=sys.stderr)
+    # 主模型没认出来 → 问备用模型（默认不启用；qwen4 更准但 20 倍慢）
+    if res is None and VL["fb_model"]:
+        if key in VL["fb_cache"]:
+            res = _map_vl(VL["fb_cache"][key])
+        else:
+            t1 = time.time()
+            raw2 = _vl_ask(tmp, model=VL["fb_model"])
+            line2 = (raw2 or "").splitlines()[0] if raw2 else ""
+            VL["fb_cache"][key] = line2
+            res = _map_vl(line2)
+            print(f"  [vl] p{page} → 备用 {VL['fb_model']} "
+                  f"{('「' + res[1] + '」') if res else '也没认出来'} {time.time() - t1:.1f}s",
+                  file=sys.stderr)
     _vl_save()
     return res
 
 
 def _vl_save():
-    if VL["cache_path"]:
+    for path, data in ((VL["cache_path"], VL["cache"]), (VL["fb_path"], VL["fb_cache"])):
+        if not path:
+            continue
         try:
-            pathlib.Path(VL["cache_path"]).write_text(
-                json.dumps(VL["cache"], ensure_ascii=False, indent=0))
+            pathlib.Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=0))
         except Exception:
             pass
 
@@ -855,6 +886,8 @@ def main():
                     help="OpenAI 兼容 base（默认取 Hermes profile 那台 llama-swap："
                          "http://192.168.8.117:11434/v1）")
     ap.add_argument("--vl-zoom", type=int, default=2, help="标签裁图放大倍数，默认 2")
+    ap.add_argument("--vl-fallback", default=None,
+                    help="主模型认不出时再问这个模型（例如 qwen4-35b-a3b-nvfp4，更准但慢 20 倍）")
     ap.add_argument("--vl-list", action="store_true",
                     help="列出远端可用模型后退出")
     a = ap.parse_args()
@@ -890,7 +923,18 @@ def main():
         VL["zoom"] = max(1, a.vl_zoom)
         print(f"[vl] 端点 {VL['base']}  模型 {VL['model']}", file=sys.stderr)
         tag = re.sub(r"[^A-Za-z0-9_.-]", "_", VL["model"])
-        cp = pathlib.Path(a.cache or tempfile.gettempdir()) / f"vl_labels.{tag}.json"
+        cdir = pathlib.Path(a.cache or tempfile.gettempdir())
+        cp = cdir / f"vl_labels.{tag}.json"
+        if a.vl_fallback:
+            VL["fb_model"] = a.vl_fallback
+            ftag = re.sub(r"[^A-Za-z0-9_.-]", "_", a.vl_fallback)
+            VL["fb_path"] = str(cdir / f"vl_labels.{ftag}.json")
+            fp = pathlib.Path(VL["fb_path"])
+            if fp.exists():
+                try:
+                    VL["fb_cache"] = json.loads(fp.read_text())
+                except Exception:
+                    VL["fb_cache"] = {}
         VL["cache_path"] = str(cp)
         if cp.exists():
             try:
