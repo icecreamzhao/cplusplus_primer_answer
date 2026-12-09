@@ -28,12 +28,23 @@ DEFAULT_MODEL = "qwen4-35b-a3b-unc"
 CJK = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 
 
-def _ssh(cmd, stdin_bytes=None, timeout=600):
-    r = subprocess.run(["ssh", DEFAULT_SSH, cmd], input=stdin_bytes,
-                       capture_output=True, timeout=timeout)
-    if r.returncode != 0:
-        raise RuntimeError(f"ssh 失败：{cmd[:80]}\n{r.stderr.decode(errors='ignore')[:400]}")
-    return r.stdout
+def _ssh(cmd, stdin_bytes=None, timeout=600, tries=4):
+    """ssh 到 WSL（走反向隧道）。对端重启/隧道抖动时重试——每一页都重连一次很贵，
+    但比整轮识别中途失败重来便宜。"""
+    import time
+    last = ""
+    for k in range(tries):
+        try:
+            r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", DEFAULT_SSH, cmd],
+                               input=stdin_bytes, capture_output=True, timeout=timeout)
+            if r.returncode == 0:
+                return r.stdout
+            last = r.stderr.decode(errors="ignore")[:400]
+        except subprocess.TimeoutExpired:
+            last = f"timeout {timeout}s"
+        if k + 1 < tries:
+            time.sleep(5 * (k + 1))
+    raise RuntimeError(f"ssh 失败：{cmd[:80]}\n{last}")
 
 
 def ensure_remote(ssh=DEFAULT_SSH):

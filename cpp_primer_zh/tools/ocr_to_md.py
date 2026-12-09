@@ -22,9 +22,11 @@
     python3 tools/ocr_to_md.py 103-106 --page-offset 26 --out draft.md
 """
 import argparse
+import base64
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -216,7 +218,108 @@ def label_from_strip(png, rows, start, end, body_x, interior_x, body_h, dpi):
     return None
 
 
-def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400):
+VL = {"on": False, "model": "qwen4-35b-a3b-unc", "ssh": "wsl-tunnel",
+      "cache_path": None, "cache": {}}
+
+VL_PROMPT = (
+    "这是中文技术书 C++ Primer（第 5 版）里的一个标注框的左上角。"
+    "请只输出框顶部的标签文字，不要解释，不要复述正文。"
+    "标签通常是很短的一行，例如：Note、Tip、WARNING、建议：xxx、关键概念：xxx、"
+    "术语：xxx、最佳实践、3.4 节练习。没有任何标签就输出 NONE。"
+)
+
+# 视觉模型给的标签 → 本项目方言（类别, 标题）
+VL_LABELS = [
+    (re.compile(r"best\s*practices?", re.I), (".bestpractice", "最佳实践")),
+    (re.compile(r"^\s*notes?\b", re.I), (".notice", "说明")),
+    (re.compile(r"^\s*tips?\b", re.I), (".tip", "提示")),
+    (re.compile(r"warn", re.I), (".caution", "警告")),
+    (re.compile(r"建议|advice", re.I), (".tip", None)),
+    (re.compile(r"关键概念|术语|key concept|terminology", re.I), (".sidebar", None)),
+    (re.compile(r"最佳实践"), (".bestpractice", "最佳实践")),
+    (re.compile(r"\d+(?:\.\d+)*\s*节练习|exercises?"), (".exercise", None)),
+]
+
+
+def _map_vl(line):
+    """视觉模型返回的一行 → (类别, 标题)。
+    缓存文件里可能是旧版本写下的 [类别, 标题] 数组（JSON 把 tuple 变成 list），
+    这种直接当结果用。"""
+    if isinstance(line, (list, tuple)):
+        return tuple(line) if len(line) == 2 else None
+    if not isinstance(line, str):
+        return None
+    line = line.strip().strip("`*。.,，:：")
+    if not line or line.upper() == "NONE":
+        return None
+    for rx, (cls, title) in VL_LABELS:
+        if rx.search(line):
+            return (cls, title or line)
+    # 认不出类型但有文字：本书这种自定义标题的框都是 sidebar
+    return (".sidebar", line) if len(line) <= 30 else None
+
+
+def _vl_ask(img_path):
+    """把裁图发到远端 llama-swap（OpenAI 兼容），返回标签文字。失败返回 None。"""
+    try:
+        b64 = base64.b64encode(pathlib.Path(img_path).read_bytes()).decode()
+        req = {"model": VL["model"],
+               "messages": [{"role": "user", "content": [
+                   {"type": "text", "text": VL_PROMPT},
+                   {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}]}],
+               "max_tokens": 300, "temperature": 0}
+        r = subprocess.run(
+            ["ssh", VL["ssh"],
+             'curl -s --max-time 150 localhost:11434/v1/chat/completions -H "Content-Type: application/json" -d @-'],
+            input=json.dumps(req), capture_output=True, text=True, timeout=200)
+        d = json.loads(r.stdout)
+        msg = d["choices"][0]["message"]
+        text = (msg.get("content") or "").strip()
+        if not text:                      # 有的模型把话都放在 reasoning 里
+            text = (msg.get("reasoning_content") or "").strip()
+        return text
+    except Exception as e:                # 网络/模型不可用不能拖垮整轮识别
+        print(f"  [vl] 调用失败：{e}", file=sys.stderr)
+        return None
+
+
+def vl_label(png, rows, start, body_x, body_h, dpi, page):
+    """裁框左上角（标签区）交给视觉模型认类别。结果按 (页, y) 缓存。"""
+    if not (VL["on"] and png):
+        return None
+    y0 = rows[start]["y0"]
+    key = f"p{page}@y{y0:.0f}"
+    if key in VL["cache"]:
+        return _map_vl(VL["cache"][key])
+    from PIL import Image
+    im = Image.open(png)
+    W, H = im.size
+    box = (int(max(0, body_x - 4) / MM * dpi), int(max(0, y0 - 4) / MM * dpi),
+           int(min(W, (body_x + 80) / MM * dpi)), int(min(H, (y0 + 22) / MM * dpi)))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    tmp = pathlib.Path(tempfile.mkdtemp()) / "vlbox.png"
+    im.crop(box).save(tmp)
+    raw = _vl_ask(tmp)
+    line = (raw or "").splitlines()[0] if raw else ""
+    VL["cache"][key] = line                # 存原始回答，映射在读取时做
+    res = _map_vl(line)
+    if res:
+        print(f"  [vl] p{page} → {res[0]} 「{res[1]}」", file=sys.stderr)
+    _vl_save()
+    return res
+
+
+def _vl_save():
+    if VL["cache_path"]:
+        try:
+            pathlib.Path(VL["cache_path"]).write_text(
+                json.dumps(VL["cache"], ensure_ascii=False, indent=0))
+        except Exception:
+            pass
+
+
+def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page=None):
     """灰底框成组：连续灰底行 + 紧邻的短标签行（标签在白底上，靠 x0 偏左识别）。"""
     def tinted(k):
         # 表格行也有灰底（隔行底纹），先排除掉，否则整张表会被当成一个框
@@ -256,6 +359,8 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400):
                 break
         if not label:
             label = label_from_strip(png, rows, i, j, body_x, interior_x, body_h, dpi)
+        if not label and page is not None:
+            label = vl_label(png, rows, i, body_x, body_h, dpi, page)
         body = [r for k, r in enumerate(rows[i:j + 1]) if r["text"].strip()]
         start = min(i, label_i if label_i is not None else i)
         end = max(j, label_i if label_i is not None else j)
@@ -417,7 +522,7 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
             if CAPTION.match(r["text"].strip()):
                 table_rows.update(range(k, table_region(rows, k, body_x, body_h)))
         boxes = detect_boxes(rows, body_x, body_h, skip=frozenset(table_rows),
-                             png=_png_for(p), dpi=dpi)
+                             png=_png_for(p), dpi=dpi, page=p)
         box_at = {b["start"]: b for b in boxes}
         in_box = set()
         for b in boxes:
@@ -505,9 +610,24 @@ def main():
     ap.add_argument("--page-offset", type=int, default=None, help="印刷页 = 物理页 - offset")
     ap.add_argument("--cache", help="OCR 缓存目录（重跑只调版面，不再识别）")
     ap.add_argument("--out")
+    ap.add_argument("--vl-labels", action="store_true",
+                    help="认不出标签的框，裁左上角交给视觉模型判类别（需能 ssh 到 llama-swap）")
+    ap.add_argument("--vl-model", default="qwen4-35b-a3b-unc")
+    ap.add_argument("--vl-ssh", default="wsl-tunnel")
     a = ap.parse_args()
 
     pages = parse_pages(a.pages)
+    if a.vl_labels:
+        VL["on"] = True
+        VL["model"] = a.vl_model
+        VL["ssh"] = a.vl_ssh
+        cp = pathlib.Path(a.cache or tempfile.gettempdir()) / "vl_labels.json"
+        VL["cache_path"] = str(cp)
+        if cp.exists():
+            try:
+                VL["cache"] = json.loads(cp.read_text())
+            except Exception:
+                VL["cache"] = {}
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="ocrmd-"))
     _CTX.update(pdf=a.pdf, tmp=tmp, dpi=a.dpi)
     rows_by_page = {}
