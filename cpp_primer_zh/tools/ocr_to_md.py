@@ -50,7 +50,7 @@ _PNG = {}          # page -> 渲染图路径（标签条二次识别要用）
 def ocr_page(pdf, page, tmp, dpi, cache=None):
     """返回 [{x0,x1,y0,y1,h,text,conf}]（毫米，页面左上为原点）。"""
     cpath = pathlib.Path(cache) / f"p{page:04d}-v2.json" if cache else None
-    if cpath and cpath.exists():
+    if cpath and cpath.exists() and not _json_is_empty(cpath):
         return json.loads(cpath.read_text())
     png = render(pdf, page, tmp, dpi)
     _PNG[page] = str(png)
@@ -153,6 +153,14 @@ def split_furniture(rows, page_h):
     return keep
 
 
+def _json_is_empty(path):
+    """空数组的缓存 = 上次 OCR 失败留下的，别信它，重新认一遍。"""
+    try:
+        return not json.loads(pathlib.Path(path).read_text())
+    except Exception:
+        return True
+
+
 def body_metrics(rows):
     """正文左边距与行高：只统计中文为主的行走（把代码/表格排除在外）。"""
     if not rows:                    # 空白页/纯图页：OCR 一行都没有
@@ -160,7 +168,11 @@ def body_metrics(rows):
     prose = [r for r in rows if ascii_ratio(r["text"]) < 0.45 and r["h"] > 0]
     if not prose:
         prose = rows
-    return mode([r["x0"] for r in prose]), median([r["h"] for r in prose])
+    # 表里的"定义/说明"列会整片从 55mm 起排，众数会被它拉走（p125 的迭代器运算表就这样，
+    # body_x 变成 55 之后所有"贴左"的判断都失效）。只在最左那一带里取众数。
+    left = min(r["x0"] for r in prose)
+    near = [r["x0"] for r in prose if r["x0"] <= left + 10]
+    return mode(near or [r["x0"] for r in prose]), median([r["h"] for r in prose])
 
 
 TINT_MAX = 240                      # 底色低于此值 = 在灰底框里
@@ -173,6 +185,31 @@ LABEL_MAP = {
     "提示": (".tip", "提示"),
     "警告": (".caution", "警告"),
 }
+
+
+TITLE_MAP = (
+    (re.compile(r"^(关键概念|术语|概念)"), ".sidebar"),
+    (re.compile(r"^(最佳实践|best\s*practice)", re.I), ".bestpractice"),
+    (re.compile(r"^(建议|advice)", re.I), ".tip"),
+    (re.compile(r"^(提示|注意|note\b|tip\b)", re.I), ".tip"),
+    (re.compile(r"^(警告|warning)", re.I), ".caution"),
+    (re.compile(r"^(练习|节练习)"), ".exercise"),
+)
+
+
+def map_title(t):
+    """框顶那行如果本身就是标题（建议：…/关键概念：…/内置类型的机器实现），直接当标签用，
+    不必再走"标签关键字 → 白底短行 → 裁图 OCR → 视觉模型"那条链。"""
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t or len(t) > 18 or re.search(r"[。！？]", t):
+        return None
+    for rx, cls in TITLE_MAP:
+        if rx.match(t):
+            return (cls, t)
+    # 没有任何前缀的短标题（"内置类型的机器实现"）在本书里都是 sidebar
+    if len(t) <= 14 and not t.endswith(("。", "，", "、", "；")):
+        return (".sidebar", t)
+    return None
 
 
 def box_label_of(t):
@@ -399,21 +436,30 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
 
     def label_like(k):
         t = rows[k]["text"].strip()
-        return len(t) <= 14 and box_label_of(t) is not None
+        return len(t) <= 14 and (box_label_of(t) is not None
+                                 or re.match(r"^(best|practices?)$", t, re.I) is not None)
 
     boxes, i, n, used = [], 0, len(rows), set()
     while i < n:
-        if not tinted(i):
+        if not tinted(i) or i in used:
             i += 1
             continue
         j = i
         while j + 1 < n:
             if tinted(j + 1) and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6:
                 j += 1
-            elif (not tinted(j + 1) and label_like(j + 1) and j + 2 < n
-                  and tinted(j + 2) and rows[j + 2]["y0"] - rows[j + 1]["y1"] < body_h * 1.6):
-                j += 2            # 标签压在框中间（Note/Tip 常这样），跳过它继续
             else:
+                # 白底的标签行夹在两个灰底之间（Note/Tip 常压在框中间；"Best"/"Practices"
+                # 还会拆成两行）。往下最多看 3 行，只要下一段灰底紧跟着就跳过去继续。
+                look = j + 1
+                while (look < n and look - j <= 3 and not tinted(look)
+                       and len(rows[look]["text"].strip()) <= 12):
+                    look += 1
+                if (look > j + 1 and look < n and tinted(look)
+                        and not EX_HEAD.match(rows[look]["text"].strip())
+                        and rows[look]["y0"] - rows[look - 1]["y1"] < body_h * 1.6):
+                    j = look       # 那行要是"3.4.1 节练习"，就是下一个框的顶栏，不能吞
+                    continue
                 break
         # 标签行：框前后各两行内的短行，且 x0 明显在框内文字左侧
         interior_x = min(r["x0"] for r in rows[i:j + 1])
@@ -426,17 +472,34 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
             r = rows[k]
             t = r["text"].strip()
             inside = i <= k <= j
-            if len(t) <= 14 and (inside or r["x0"] < interior_x - 4) and box_label_of(t):
-                label, label_i = box_label_of(t), k
+            if not inside and r["x0"] >= interior_x - 4:
+                continue
+            lab = box_label_of(t) if len(t) <= 14 else None
+            if not lab and re.match(r"^best$", t, re.I):
+                # "Best Practices" 会被拆成两行，中间还可能夹一行正文（p68 命名规范框）
+                for m in range(k + 1, min(n, k + 4)):
+                    if re.match(r"^practices?\b", rows[m]["text"].strip(), re.I):
+                        lab = (".bestpractice", "最佳实践")
+                        break
+            if not lab and k == i:
+                # 框顶那行就是标题（关键概念：…/提示：…/建议：…/自定义短标题）
+                lab = map_title(t)
+            if lab:
+                label, label_i = lab, k
                 break
         if not label:
             label = label_from_strip(png, rows, i, j, body_x, interior_x, body_h, dpi)
         if not label and page is not None:
             label = vl_label(png, rows, i, body_x, body_h, dpi, page)
         body = [r for k, r in enumerate(rows[i:j + 1]) if r["text"].strip()]
-        if not label and body and EX_HEAD.match(body[0]["text"].strip()):
-            # 练习框的顶栏有时压在灰底里，标签 OCR 认不出，但文字本身认得
-            label = (".exercise", re.sub(r"\s*节练习", " 节练习", body[0]["text"].strip()))
+        if not label:
+            # 练习框的顶栏有时整条压在灰底里（p125 的 3.4.1），标签 OCR 认不出，但文字本身认得
+            for r in body[:3]:
+                mt = EX_HEAD.match(r["text"].strip())
+                if mt:
+                    label = (".exercise", re.sub(r"\s*节练习", " 节练习", r["text"].strip()))
+                    label_i = label_i if label_i is not None else rows.index(r)
+                    break
         start = min(i, label_i if label_i is not None else i)
         end = max(j, label_i if label_i is not None else j)
         used.update(range(start, end + 1))
@@ -452,8 +515,10 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
                 or r["x0"] > body_x + 4.5):
             continue
         j = k
-        while j + 1 < n and rows[j + 1]["kind"] in ("body", "indent") \
-                and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6:
+        while (j + 1 < n and rows[j + 1]["kind"] in ("body", "indent")
+               # 练习区是白底：一进灰底就说明后面是别的标注框，不能吞进练习框
+               and rows[j + 1].get("bg", 255) > TINT_MAX
+               and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6):
             j += 1
         boxes.append({"start": k, "end": j, "cls": ".exercise",
                       "title": re.sub(r"\s*节练习", " 节练习", r["text"].strip()),
