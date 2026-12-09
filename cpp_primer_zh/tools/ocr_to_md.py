@@ -24,10 +24,12 @@
 import argparse
 import base64
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import urllib.request
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -218,14 +220,39 @@ def label_from_strip(png, rows, start, end, body_x, interior_x, body_h, dpi):
     return None
 
 
-VL = {"on": False, "model": "qwen4-35b-a3b-unc", "ssh": "wsl-tunnel",
-      "cache_path": None, "cache": {}}
+# 视觉模型：默认走 Hermes profile 里配置的那台 llama-swap（Windows 192.168.8.117:11434），
+# 直连 HTTP，不再 ssh 到 WSL 里 curl——隧道一抖整轮识别就废。
+VL = {"on": False, "model": os.environ.get("VL_MODEL", "gemma4-12b"),
+      "ssh": "",                                   # 留空=直连；填了才走 ssh curl
+      "base": "http://127.0.0.1:8091/v1", "key": "", "profile": "qwen4",
+      "zoom": 2, "timeout": 300, "cache_path": None, "cache": {}}
+
+
+def load_vl_profile(name):
+    """从 Hermes profile 的 config.yaml 取 model.base_url / api_key / default。
+    key 只在内存里用，不打印、不写缓存。"""
+    home = pathlib.Path.home() / ".hermes"
+    cfg = home / "config.yaml" if name in ("", "default") else home / "profiles" / name / "config.yaml"
+    if not cfg.exists():
+        print(f"  [vl] 找不到 profile 配置：{cfg}", file=sys.stderr)
+        return False
+    txt = cfg.read_text(encoding="utf-8")
+    m = re.search(r"^model:\n((?:\s+.*\n)+)", txt, re.M)
+    if not m:
+        return False
+    blk = m.group(1)
+    for key, field in (("default", "model"), ("base_url", "base"), ("api_key", "key")):
+        mm = re.search(rf"^\s+{key}:\s*(\S+)", blk, re.M)
+        if mm:
+            VL[field] = mm.group(1)
+    return True
 
 VL_PROMPT = (
-    "这是中文技术书 C++ Primer（第 5 版）里的一个标注框的左上角。"
-    "请只输出框顶部的标签文字，不要解释，不要复述正文。"
-    "标签通常是很短的一行，例如：Note、Tip、WARNING、建议：xxx、关键概念：xxx、"
-    "术语：xxx、最佳实践、3.4 节练习。没有任何标签就输出 NONE。"
+    "这张图是中文技术书 C++ Primer（第 5 版）里一个灰色标注框的左上角。"
+    "请只输出图中最上面那一行文字，照抄即可——它可能是 Note / Tip / WARNING，"
+    "也可能是「建议：…」「关键概念：…」「术语：…」「最佳实践」「2.3 节练习」，"
+    "或者任意自定义小标题（例如「内置类型的机器实现」）。"
+    "不要解释，不要输出框内正文。图中没有文字就输出 NONE。"
 )
 
 # 视觉模型给的标签 → 本项目方言（类别, 标题）
@@ -260,7 +287,7 @@ def _map_vl(line):
 
 
 def _vl_ask(img_path):
-    """把裁图发到远端 llama-swap（OpenAI 兼容），返回标签文字。失败返回 None。"""
+    """把裁图发给 llama-swap（OpenAI 兼容），返回标签文字。失败返回 None。"""
     try:
         b64 = base64.b64encode(pathlib.Path(img_path).read_bytes()).decode()
         req = {"model": VL["model"],
@@ -268,11 +295,21 @@ def _vl_ask(img_path):
                    {"type": "text", "text": VL_PROMPT},
                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}]}],
                "max_tokens": 300, "temperature": 0}
-        r = subprocess.run(
-            ["ssh", VL["ssh"],
-             'curl -s --max-time 150 localhost:11434/v1/chat/completions -H "Content-Type: application/json" -d @-'],
-            input=json.dumps(req), capture_output=True, text=True, timeout=200)
-        d = json.loads(r.stdout)
+        url = VL["base"].rstrip("/") + "/chat/completions"
+        body = json.dumps(req).encode()
+        if VL["ssh"]:                       # 远端端点才走 ssh
+            r = subprocess.run(
+                ["ssh", VL["ssh"], f'curl -s --max-time {VL["timeout"]} {url} '
+                 f'-H "Content-Type: application/json" -d @-'],
+                input=body, capture_output=True, timeout=VL["timeout"] + 30)
+            out = r.stdout
+        else:
+            rq = urllib.request.Request(url, data=body, headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + VL["key"]})
+            with urllib.request.urlopen(rq, timeout=VL["timeout"]) as resp:
+                out = resp.read()
+        d = json.loads(out)
         msg = d["choices"][0]["message"]
         text = (msg.get("content") or "").strip()
         if not text:                      # 有的模型把话都放在 reasoning 里
@@ -299,7 +336,11 @@ def vl_label(png, rows, start, body_x, body_h, dpi, page):
     if box[2] <= box[0] or box[3] <= box[1]:
         return None
     tmp = pathlib.Path(tempfile.mkdtemp()) / "vlbox.png"
-    im.crop(box).save(tmp)
+    crop = im.crop(box)
+    if VL["zoom"] and VL["zoom"] != 1:
+        crop = crop.resize((crop.width * VL["zoom"], crop.height * VL["zoom"]),
+                           Image.LANCZOS)
+    crop.save(tmp)
     raw = _vl_ask(tmp)
     line = (raw or "").splitlines()[0] if raw else ""
     VL["cache"][key] = line                # 存原始回答，映射在读取时做
@@ -362,6 +403,9 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
         if not label and page is not None:
             label = vl_label(png, rows, i, body_x, body_h, dpi, page)
         body = [r for k, r in enumerate(rows[i:j + 1]) if r["text"].strip()]
+        if not label and body and EX_HEAD.match(body[0]["text"].strip()):
+            # 练习框的顶栏有时压在灰底里，标签 OCR 认不出，但文字本身认得
+            label = (".exercise", re.sub(r"\s*节练习", " 节练习", body[0]["text"].strip()))
         start = min(i, label_i if label_i is not None else i)
         end = max(j, label_i if label_i is not None else j)
         used.update(range(start, end + 1))
@@ -373,15 +417,15 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
 
     # 练习框：书中是白底 + 顶栏标签（"3.1 节练习"），没有灰底，只能按标签找
     for k, r in enumerate(rows):
-        if (k in used or k in skip or r.get("kind") != "boxlabel"
-                or not EX_HEAD.match(r["text"].strip())):
+        if (k in used or k in skip or not EX_HEAD.match(r["text"].strip())
+                or r["x0"] > body_x + 4.5):
             continue
         j = k
         while j + 1 < n and rows[j + 1]["kind"] in ("body", "indent") \
                 and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6:
             j += 1
         boxes.append({"start": k, "end": j, "cls": ".exercise",
-                      "title": r["text"].strip().replace("节练习", " 节练习"),
+                      "title": re.sub(r"\s*节练习", " 节练习", r["text"].strip()),
                       "rows": [rows[x] for x in range(k, j + 1)]})
         used.update(range(k, j + 1))
     boxes.sort(key=lambda b: b["start"])
@@ -393,6 +437,11 @@ def classify(rows, body_x, body_h, ink_med=0.0):
         t = r["text"].strip()
         r["kind"] = "body"
         r["boxed"] = r.get("bg", 255) <= TINT_MAX
+        if EX_HEAD.match(t) and r["x0"] <= body_x + 4.5:
+            # 练习框顶栏：书里会略微缩进（+2.5mm），必须排在编号标题之前判，
+            # 否则 "2.3.3 节练习" 会被 SECNUM 抢走当二级标题
+            r["kind"] = "boxlabel"
+            continue
         m = SECNUM.match(t)
         secnumish = bool(m) and not t.endswith("。") and "（第" not in t and not t.startswith(m.group(1) + "节")
         if m and secnumish and not r["boxed"] and r["x0"] <= body_x + 1.5:
@@ -497,6 +546,175 @@ def _join_bucket(bucket):
     return [merged]
 
 
+
+
+# ---------------------------------------------------------------- 面板表
+PANEL_TITLE_MAX = 16
+NOPLAIN = {"Unicode", "UTF-8", "ASCII"}
+
+
+def _cell_md(t):
+    """单元格转 md：标识符加反引号，汉字说明文字保持原样。"""
+    t = t.strip()
+    if not t:
+        return ""
+    if re.search(r"[\u4e00-\u9fff]", t):          # 含汉字：一格就是"f或F"才拆
+        m = re.fullmatch(r"([A-Za-z0-9_]+)\s*或\s*([A-Za-z0-9_]+)", t)
+        return f"`{m.group(1)}` 或 `{m.group(2)}`" if m else t
+    if re.search(r"\s(or|and)\s", t):             # "u or U"
+        return " ".join(w if w in ("or", "and") else f"`{w}`" for w in t.split())
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_ .\-+]*", t):
+        return f"`{t}`" if (" " in t or t not in NOPLAIN) else t
+    return t
+
+
+def _grid_lines(rs, cols):
+    """按列簇把单元格分组、列内按 y 排序，再按行号拼回二维网格。
+    书里 表 2.3（C++ 关键字）、表 2.4（操作符替代名）都是"一列一列"排的，
+    同一 y 上只有一格，靠 y 聚行会拼出满屏空洞。"""
+    per = [[] for _ in cols]
+    for r in rs:
+        c = min(range(len(cols)), key=lambda i: abs(cols[i][0] - r["x0"]))
+        per[c].append(r)
+    for c in per:
+        c.sort(key=lambda r: r["y0"])
+    n = max(len(c) for c in per)
+    return [[c[i] if i < len(c) else None for c in per] for i in range(n)]
+
+
+def _cluster(xs, tol=6.0):
+    """把 x0 聚成列簇，返回 [(left, right)]。"""
+    xs = sorted(xs)
+    cl, cur = [], [xs[0]]
+    for x in xs[1:]:
+        if x - cur[-1] <= tol:
+            cur.append(x)
+        else:
+            cl.append(cur); cur = [x]
+    cl.append(cur)
+    return [(min(c), max(c)) for c in cl]
+
+
+def detect_panels(rows, cap_i, body_x, body_h, ink_med, col_w=76.0):
+    """表题下面若是"无框线 + 多列 + 每列自带粗体小标题"的版式（书里的面板表，
+    如 表 2.2 指定字面值的类型），按列簇和小标题重建成若干 ::: {.panel} 块。
+    返回 (end_i, md_text)；不像面板表时返回 (None, None)。"""
+    n = len(rows)
+    cap = rows[cap_i]
+    bold = max(0.18, ink_med * 1.85)
+
+    # 1) 圈出带内所有行：短、窄、行距正常
+    band, j, prev_bottom = [], cap_i + 1, cap["y1"]
+    while j < n:
+        r = rows[j]
+        t = r["text"].strip()
+        if not t:
+            j += 1
+            continue
+        if r["y0"] - prev_bottom > 12:
+            break
+        if len(t) >= 28 or (r["x1"] - r["x0"]) > col_w * 0.72:
+            break
+        if CAPTION.match(t) or EX_HEAD.match(t):   # 下一张表的题注 / 练习框顶栏：带到此为止
+            break
+        band.append(r)
+        prev_bottom = r["y1"]
+        j += 1
+    if len(band) < 4:
+        return None, None
+
+    def is_title(r):
+        t = r["text"].strip()
+        if CAPTION.match(t) or re.match(r"^表\s*[A-Za-z0-9]", t):
+            return False              # 题注不是面板小标题
+        return (r.get("ink", 0) >= bold and len(t) <= PANEL_TITLE_MAX
+                and any("\u4e00" <= ch <= "\u9fff" for ch in t)
+                and t[-1] not in "。：:，、")
+
+    # 2) 先按 y 聚成"行"（同一 y 上的几个单元格算一行），再判断这一行是不是面板小标题：
+    #    整行都是粗体短中文才算——否则 表头里的粗体格（"最小匹配类型"）会被误当成标题。
+    lines = []
+    for r in band:
+        if lines and abs(r["y0"] - lines[-1][0]) <= 1.6:
+            lines[-1][1].append(r)
+        else:
+            lines.append([r["y0"], [r]])
+    blocks = []
+    for y, rs in lines:
+        if all(is_title(r) for r in rs):
+            blocks.append({"titles": rs, "lines": []})
+        elif blocks:
+            blocks[-1]["lines"].append(rs)
+    blocks = [b for b in blocks if b["lines"]]
+    if not blocks:                      # 无小标题：整块当一张普通表
+        blocks = [{"titles": [], "lines": [[r] for r in band]}]
+        if len(blocks[0]["lines"]) < 2:
+            return None, None
+
+    # 3) 每个块重建一张表
+    panels = []
+    for b in blocks:
+        allrows = [r for rs in b["lines"] for r in rs]
+        cols = _cluster([r["x0"] for r in allrows])
+        if len(cols) < 2 or len(b["lines"]) < 2:
+            return None, None
+
+        def row_cells(rs):
+            cells = [""] * len(cols)
+            for r in rs:
+                best = min(range(len(cols)), key=lambda c: abs(cols[c][0] - r["x0"]))
+                cells[best] = (cells[best] + " " + r["text"].strip()).strip()
+            return cells
+
+        # 同一 y 上多于一格的占多数 → 真的是横排表格；否则按列拼
+        multi = sum(1 for ln in b["lines"] if len(ln) > 1)
+        if multi * 2 >= len(b["lines"]):
+            grid = b["lines"]
+        else:
+            grid = _grid_lines(allrows, cols)
+        def line_cells(ln):
+            cells = [""] * len(cols)
+            for r in ln:
+                if r is None:
+                    continue
+                best = min(range(len(cols)), key=lambda c: abs(cols[c][0] - r["x0"]))
+                cells[best] = (cells[best] + " " + r["text"].strip()).strip()
+            return cells
+        header = line_cells(grid[0])
+        body_lines = [line_cells(g) for g in grid[1:] if any(x is not None for x in g)]
+
+        if not b["titles"]:             # 普通表：一行一条，不带 ::: 包裹
+            head_md = "| " + " | ".join(_cell_md(c) for c in header) + " |"
+            sep = "| " + " | ".join(":---" for _ in cols) + " |"
+            body_md = ["| " + " | ".join(_cell_md(c) for c in l) + " |" for l in body_lines]
+            panels.append("\n".join([head_md, sep] + body_md) + "\n")
+            continue
+        if len(b["titles"]) == 1:
+            groups = [(b["titles"][0]["text"].strip(), list(range(len(cols))))]
+        else:
+            tcs = [(t["text"].strip(), t["x0"] + (t["x1"] - t["x0"]) / 2) for t in b["titles"]]
+            groups = []
+            for gi in range(len(tcs)):
+                idx = [c for c in range(len(cols))
+                       if min(range(len(tcs)), key=lambda k: abs(cols[c][0] + 4 - tcs[k][1])) == gi]
+                if idx:
+                    groups.append((tcs[gi][0], idx))
+            if len(groups) != len(tcs):
+                return None, None
+        for name, idx in groups:
+            head_md = "| " + " | ".join(_cell_md(header[c]) for c in idx) + " |"
+            sep = "| " + " | ".join(":---" for _ in idx) + " |"
+            body_md = ["| " + " | ".join(_cell_md(l[c]) for c in idx) + " |"
+                       for l in body_lines if any(l[c].strip() for c in idx)]
+            grp = ' group="row"' if len(groups) > 1 else ""
+            panels.append(f'::: {{.panel title="{name}"{grp}}}\n'
+                          + "\n".join([head_md, sep] + body_md) + "\n:::\n")
+    if not panels:
+        return None, None
+    return j, "\n".join(panels)
+
+
+
 def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
     """metrics: 每页的 (正文左边距, 行高)。书是双面印刷，左右页版心差 ~4mm，
     必须逐页算——用全书一个值时，少的那一侧的粗体小标题会被当成缩进正文吞掉。"""
@@ -521,6 +739,16 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
         for k, r in enumerate(rows):
             if CAPTION.match(r["text"].strip()):
                 table_rows.update(range(k, table_region(rows, k, body_x, body_h)))
+        # 面板表：单靠文字几何就能重建，先做掉，并让灰底框别把它当框
+        inks = [r["ink"] for r in rows if r.get("ink")]
+        ink_med = median(inks) if inks else 0.1
+        panels = {}
+        for k, r in enumerate(rows):
+            if CAPTION.match(r["text"].strip()):
+                end_i, md = detect_panels(rows, k, body_x, body_h, ink_med)
+                if md:
+                    panels[k] = (end_i, md)
+                    table_rows.update(range(k, end_i))
         boxes = detect_boxes(rows, body_x, body_h, skip=frozenset(table_rows),
                              png=_png_for(p), dpi=dpi, page=p)
         box_at = {b["start"]: b for b in boxes}
@@ -563,6 +791,12 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
             # 表格区：表题之后的整块圈出来（列宽/合并要人判断，不硬转）
             if CAPTION.match(t):
                 flush()
+                if i in panels:
+                    end_i, md = panels[i]
+                    out.append(f"**{t}**\n\n{md}")
+                    prev_bottom = rows[min(end_i, len(rows)) - 1]["y1"]
+                    i = end_i
+                    continue
                 end = table_region(rows, i, body_x, body_h)
                 out.append(f"<!-- 表格（题注：{t}）—— 已圈出，待手工转 md 表格：")
                 for rr in rows[i + 1:end]:
@@ -604,7 +838,7 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
 
 def main():
     ap = argparse.ArgumentParser(description="一键识别：页 → md 草稿")
-    ap.add_argument("pages")
+    ap.add_argument("pages", nargs="?")
     ap.add_argument("--pdf", default=str(DEFAULT_PDF))
     ap.add_argument("--dpi", type=int, default=400)
     ap.add_argument("--page-offset", type=int, default=None, help="印刷页 = 物理页 - offset")
@@ -612,16 +846,51 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--vl-labels", action="store_true",
                     help="认不出标签的框，裁左上角交给视觉模型判类别（需能 ssh 到 llama-swap）")
-    ap.add_argument("--vl-model", default="qwen4-35b-a3b-unc")
-    ap.add_argument("--vl-ssh", default="wsl-tunnel")
+    ap.add_argument("--vl-model", default=None,
+                    help="视觉模型名（默认 gemma4-12b；qwen4-35b-a3b-nvfp4 那台没开 --vision）")
+    ap.add_argument("--vl-ssh", default="", help="端点只能从别的机器访问时才填，走 ssh curl")
+    ap.add_argument("--vl-profile", default="qwen4",
+                    help="从 Hermes profile 取视觉模型端点（默认 qwen4）")
+    ap.add_argument("--vl-base", default=None,
+                    help="OpenAI 兼容 base（默认取 Hermes profile 那台 llama-swap："
+                         "http://192.168.8.117:11434/v1）")
+    ap.add_argument("--vl-zoom", type=int, default=2, help="标签裁图放大倍数，默认 2")
+    ap.add_argument("--vl-list", action="store_true",
+                    help="列出远端可用模型后退出")
     a = ap.parse_args()
 
+    if a.vl_list or a.vl_labels:
+        load_vl_profile(a.vl_profile or VL["profile"])
+        if a.vl_base:
+            VL["base"] = a.vl_base
+        # 模型优先级：--vl-model > $VL_MODEL > $VL_VISION_MODEL > gemma4-12b
+        # （profile 里的默认模型是 qwen4-35b-a3b-nvfp4，那台服务没开 --vision，看图会 400）
+        VL["model"] = (a.vl_model or os.environ.get("VL_MODEL")
+                       or os.environ.get("VL_VISION_MODEL", "gemma4-12b"))
+    if a.vl_list:
+        base = VL["base"]
+        try:
+            rq = urllib.request.Request(base.rstrip("/") + "/models",
+                                        headers={"Authorization": "Bearer " + VL["key"]})
+            with urllib.request.urlopen(rq, timeout=30) as resp:
+                data = json.loads(resp.read())
+            for m in data.get("data", []):
+                st = m.get("status", "")
+                st = st.get("value", "") if isinstance(st, dict) else st
+                print(f'{m.get("id", "?"):34s} {st}')
+        except Exception as e:
+            print(f"列模型失败：{e}", file=sys.stderr)
+        return
+    if not a.pages:
+        ap.error("需要给 pages，例如 100-144")
     pages = parse_pages(a.pages)
     if a.vl_labels:
         VL["on"] = True
-        VL["model"] = a.vl_model
         VL["ssh"] = a.vl_ssh
-        cp = pathlib.Path(a.cache or tempfile.gettempdir()) / "vl_labels.json"
+        VL["zoom"] = max(1, a.vl_zoom)
+        print(f"[vl] 端点 {VL['base']}  模型 {VL['model']}", file=sys.stderr)
+        tag = re.sub(r"[^A-Za-z0-9_.-]", "_", VL["model"])
+        cp = pathlib.Path(a.cache or tempfile.gettempdir()) / f"vl_labels.{tag}.json"
         VL["cache_path"] = str(cp)
         if cp.exists():
             try:
