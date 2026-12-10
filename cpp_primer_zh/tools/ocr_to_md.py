@@ -161,6 +161,32 @@ def _json_is_empty(path):
         return True
 
 
+_HAN = "\u4e00-\u9fff"            # 只算汉字：全角标点、括号不算
+# 英文/数字，含 C++、std::size、arr[0] 这类尾巴；开括号不算（中文里"字节(B)"不加空格），
+# 斜杠也不算（"和/或"不能拆成"和 / 或"）
+_LAT_AFTER = "\\-A-Za-z0-9+.#%)\\]"      # 出现在它左边的东西后面要空格
+_LAT_BEFORE = "\\-A-Za-z0-9+.#%"          # 出现在它右边的东西前面要空格（开括号不算）
+
+
+def space_cjk_latin(text):
+    """中文与英文/数字之间加空格（用户定的排版规则）：使用C++版本的 → 使用 C++ 版本的。
+
+    `行内代码` 整段挖出来占位，一个字符都不动；全角标点两侧不加空格。
+    """
+    spans = []
+
+    def keep(m):
+        spans.append(m.group(0))
+        return f"\x00{len(spans) - 1}\x00"
+
+    masked = re.sub(r"`[^`]*`", keep, text)
+    masked = re.sub(f"([{_HAN}])([{_LAT_BEFORE}\x00])", r"\1 \2", masked)
+    masked = re.sub(f"([{_LAT_AFTER}\x00])([{_HAN}])", r"\1 \2", masked)
+    masked = re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], masked)
+    masked = re.sub(r"[ \t]{2,}", " ", masked)
+    return re.sub(r" +([，。；：、！？）》”’])", r"\1", masked)
+
+
 def body_metrics(rows):
     """正文左边距与行高：只统计中文为主的行走（把代码/表格排除在外）。"""
     if not rows:                    # 空白页/纯图页：OCR 一行都没有
@@ -202,6 +228,8 @@ def map_title(t):
     不必再走"标签关键字 → 白底短行 → 裁图 OCR → 视觉模型"那条链。"""
     t = re.sub(r"\s+", " ", t).strip()
     if not t or len(t) > 18 or re.search(r"[。！？]", t):
+        return None
+    if t in ("小结", "术语表"):        # 章末标题，交给标题判定
         return None
     for rx, cls in TITLE_MAP:
         if rx.match(t):
@@ -324,12 +352,19 @@ def _map_vl(line):
     line = line.strip().strip("`*。.,，:：")
     if not line or line.upper() == "NONE":
         return None
+    if line in ("小结", "术语表"):      # 章末标题，不是框（必须排在标签匹配之前）
+        return None
     for rx, (cls, title) in VL_LABELS:
         if rx.search(line) and len(line) <= 26:
             return (cls, title or line)
     # 不是标签开头、又长又带标点 → 模型抄了正文第一行，丢掉
     if not LABEL_PREFIX.match(line) and (len(line) > 14 or re.search(r"[。，；：、！？]", line)):
         return None
+    # 有前缀就按前缀定类（提示→tip、建议→tip、关键概念/术语→sidebar、最佳实践→bestpractice）
+    if LABEL_PREFIX.match(line):
+        for rx2, cls2 in TITLE_MAP:
+            if rx2.match(line):
+                return (cls2, line)
     # 认不出类型但有文字：本书这种自定义标题的框都是 sidebar
     return (".sidebar", line) if len(line) <= 30 else None
 
@@ -783,7 +818,7 @@ def detect_panels(rows, cap_i, body_x, body_h, ink_med, col_w=76.0):
             head_md = "| " + " | ".join(_cell_md(c) for c in header) + " |"
             sep = "| " + " | ".join(":---" for _ in cols) + " |"
             body_md = ["| " + " | ".join(_cell_md(c) for c in l) + " |" for l in body_lines]
-            panels.append("\n".join([head_md, sep] + body_md) + "\n")
+            panels.append(space_cjk_latin("\n".join([head_md, sep] + body_md)) + "\n")
             continue
         if len(b["titles"]) == 1:
             groups = [(b["titles"][0]["text"].strip(), list(range(len(cols))))]
@@ -863,7 +898,7 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 out.append("```cpp\n" + "\n".join(code) + "\n```\n")
                 code = []
             if para:
-                out.append(ocr_lib.reflow(para) + "\n")
+                out.append(space_cjk_latin(ocr_lib.reflow(para)) + "\n")
                 para = []
 
         while i < len(rows):
@@ -871,9 +906,9 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 flush()
                 b = box_at[i]
                 body = [rr["text"].strip() for rr in b["rows"] if rr["text"].strip()]
-                text = ocr_lib.reflow(body) if body else ""
+                text = space_cjk_latin(ocr_lib.reflow(body)) if body else ""
                 if b["cls"]:
-                    out.append(f'::: {{{b["cls"]} title="{b["title"]}"}}\n{text}\n:::\n')
+                    out.append(f'::: {{{b["cls"]} title="{space_cjk_latin(b["title"])}"}}\n{text}\n:::\n')
                 else:
                     out.append(f"<!-- 灰色框但没认出标签，请人工判断类型 -->\n{text}\n")
                 prev_bottom = rows[min(b["end"], len(rows) - 1)]["y1"]
@@ -889,7 +924,7 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 flush()
                 if i in panels:
                     end_i, md = panels[i]
-                    out.append(f"**{t}**\n\n{md}")
+                    out.append(f"**{space_cjk_latin(t)}**\n\n{md}")
                     prev_bottom = rows[min(end_i, len(rows)) - 1]["y1"]
                     i = end_i
                     continue
@@ -902,7 +937,7 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 continue
             if kind in ("h1", "h2", "h3"):
                 flush()
-                out.append("#" * int(kind[1]) + " " + t + "\n")
+                out.append("#" * int(kind[1]) + " " + space_cjk_latin(t) + "\n")
             elif kind == "boxlabel":
                 flush()
                 out.append(f"<!-- 框标题：{t} -->")

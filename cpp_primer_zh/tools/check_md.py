@@ -202,6 +202,26 @@ def check_tables(path):
     return problems
 
 
+HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+# 中文与英文/数字之间必须留一个空格（用户 2026-12-11 定的排版规则）；
+# 行内代码本身算"英文"，所以"使用`vector`对象"要写成"使用 `vector` 对象"。
+LAT_RE = re.compile(r"[A-Za-z0-9]")
+
+
+def check_spacing(path):
+    problems = []
+    for lineno, line in split_fences(path.read_text(encoding="utf-8")):
+        if line.startswith("<!--"):
+            continue
+        masked = re.sub(r"`[^`]*`", SENT, line)
+        for i in range(len(masked) - 1):
+            a, b = masked[i], masked[i + 1]
+            if (HAN_RE.match(a) and LAT_RE.match(b)) or (LAT_RE.match(a) and HAN_RE.match(b)):
+                problems.append((lineno, "中文与英文/数字之间要加空格", masked[max(0, i - 12):i + 14]))
+                break
+    return problems
+
+
 def main(argv):
     files = [pathlib.Path(a) for a in argv[1:]]
     if not files:
@@ -210,7 +230,7 @@ def main(argv):
     total = 0
     for f in files:
         problems = (check_file(f) + check_code_ascii(f)
-                    + check_divs(f) + check_tables(f))
+                    + check_divs(f) + check_tables(f) + check_spacing(f))
         if problems:
             total += len(problems)
             print(f"{f}: {len(problems)} 处违规")
@@ -219,7 +239,7 @@ def main(argv):
     if total:
         print(f"结论: 失败（{total} 处违规）")
         return 1
-    print(f"结论: 通过（{len(files)} 个文件：括号用法 + 代码字符集 + div 闭合 + 表格分隔行）")
+    print(f"结论: 通过（{len(files)} 个文件：括号用法 + 代码字符集 + div 闭合 + 表格分隔行 + 中英文空格）")
     return 0
 
 
