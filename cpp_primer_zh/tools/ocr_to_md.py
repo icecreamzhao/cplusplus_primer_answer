@@ -41,7 +41,8 @@ from page_ocr import DEFAULT_PDF, is_blank, parse_pages, render
 MM = 25.4
 SECNUM = re.compile(r"^(\d+(?:\.\d+){1,2})\s*(\S.{0,23})$")
 SPECIAL_HEAD = {"小结", "术语表"}
-BOX_LABEL = re.compile(r"^(Note|WARNING|注意|提示|建议|练习\s*\d|读者请注意)")
+BOX_LABEL = re.compile(r"^(Note|WARNING|注意|提示|建议|练习|读者请注意)")
+EX_ITEM = re.compile(r"^练习\s*\d+(?:\.\d+)*\s*[：:]")     # "练习2.1：…" 是题目，不是框标签
 
 
 _PNG = {}          # page -> 渲染图路径（标签条二次识别要用）
@@ -482,6 +483,10 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
         j = i
         while j + 1 < n:
             if tinted(j + 1) and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6:
+                # 下一行是"建议：…"这类框顶标题 = 紧邻的另一个框开始了（p67 两个 Tip 上下相邻，
+                # 中间只隔 4.8mm 行距，靠间距分不开）
+                if rows[j + 1]["kind"] == "boxlabel":
+                    break
                 j += 1
             else:
                 # 白底的标签行夹在两个灰底之间（Note/Tip 常压在框中间；"Best"/"Practices"
@@ -504,16 +509,21 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
         for k in (list(range(i, j + 1))          # 标签常压在框中间（Note/Tip）
                   + list(range(j + 1, min(n, j + 3)))
                   + list(range(max(0, i - 2), i))):
+            if k in used:            # 已被上一个框消费掉的标签行，不能再被抢一次
+                continue
             r = rows[k]
             t = r["text"].strip()
             inside = i <= k <= j
-            if not inside and r["x0"] >= interior_x - 4:
+            # "Best"/"Practices" 会被拆成两行，还可能被 merge_same_line 排到正文前面，
+            # 所以这两行不看 x0、不分前后，只要和另一半同框就算命中
+            bp = re.match(r"^(best|practices?)$", t, re.I)
+            if not inside and not bp and r["x0"] >= interior_x - 4:
                 continue
             lab = box_label_of(t) if len(t) <= 14 else None
-            if not lab and re.match(r"^best$", t, re.I):
-                # "Best Practices" 会被拆成两行，中间还可能夹一行正文（p68 命名规范框）
-                for m in range(k + 1, min(n, k + 4)):
-                    if re.match(r"^practices?\b", rows[m]["text"].strip(), re.I):
+            if not lab and bp:
+                other = r"practices?\b" if t.lower().startswith("best") else r"^best$"
+                for m in list(range(k + 1, min(n, k + 4))) + list(range(max(0, k - 3), k)):
+                    if re.match(other, rows[m]["text"].strip(), re.I):
                         lab = (".bestpractice", "最佳实践")
                         break
             if not lab and k == i:
@@ -550,15 +560,41 @@ def detect_boxes(rows, body_x, body_h, skip=frozenset(), png=None, dpi=400, page
                 or r["x0"] > body_x + 4.5):
             continue
         j = k
-        while (j + 1 < n and rows[j + 1]["kind"] in ("body", "indent")
-               # 练习区是白底：一进灰底就说明后面是别的标注框，不能吞进练习框
-               and rows[j + 1].get("bg", 255) > TINT_MAX
-               and rows[j + 1]["y0"] - rows[j]["y1"] < body_h * 1.6):
+        while j + 1 < n:
+            nx = rows[j + 1]
+            if nx["kind"] not in ("body", "indent", "code"):
+                break                       # 标题 / 另一个框标签：练习区到此为止
+            if nx.get("bg", 255) <= TINT_MAX:
+                break                       # 灰底 = 别的标注框，别吞
+            if EX_HEAD.match(nx["text"].strip()):
+                break
+            # 练习题目之间段落间距比正文大，阈值放宽到 2.4 倍行高
+            if nx["y0"] - rows[j]["y1"] >= body_h * 2.4:
+                break
             j += 1
         boxes.append({"start": k, "end": j, "cls": ".exercise",
                       "title": re.sub(r"\s*节练习", " 节练习", r["text"].strip()),
                       "rows": [rows[x] for x in range(k, j + 1)]})
         used.update(range(k, j + 1))
+    # 练习框兜底：题目常是白底，而框本身可能只有一条灰底的顶栏 —— 往后吃到下一个
+    # 标题/框/灰底为止，否则 ::: 里只有标题、题目散在外面
+    box_starts = {b["start"] for b in boxes}
+    for b in boxes:
+        if b["cls"] != ".exercise" or b["end"] - b["start"] > 2:
+            continue
+        j = b["end"]
+        while j + 1 < n:
+            nx = rows[j + 1]
+            if nx["kind"] not in ("body", "indent", "code") or (j + 1) in box_starts:
+                break
+            if nx.get("bg", 255) <= TINT_MAX or EX_HEAD.match(nx["text"].strip()):
+                break
+            if nx["y0"] - rows[j]["y1"] >= body_h * 2.4:
+                break
+            j += 1
+        if j > b["end"]:
+            b["end"] = j
+            b["rows"] = [rows[x] for x in range(b["start"], j + 1)]
     boxes.sort(key=lambda b: b["start"])
     return boxes
 
@@ -592,7 +628,7 @@ def classify(rows, body_x, body_h, ink_med=0.0):
                 and t[-1] not in "。：:，、；" and not starts_quote):
             r["kind"] = "h3"      # 粗体短行 = 无编号小标题
             continue
-        if BOX_LABEL.match(t) and r["x0"] > body_x:
+        if BOX_LABEL.match(t) and not EX_ITEM.match(t) and r["x0"] > body_x:
             r["kind"] = "boxlabel"
             continue
         if r["x0"] > body_x + 3.5 and not r["boxed"]:
@@ -631,6 +667,10 @@ def table_region(rows, i, body_x, body_h):
     while j < len(rows) and j < i + 40:
         r = rows[j]
         if r["kind"] in ("h1", "h2", "h3", "boxlabel"):
+            break
+        # 表格下面紧跟着的标注框（p108 表 3.3 之后的"建议："框）不能被表格区吞掉
+        if box_label_of(r["text"].strip()) or LABEL_PREFIX.match(r["text"].strip()) \
+                or EX_HEAD.match(r["text"].strip()):
             break
         near_left = abs(r["x0"] - left) <= 2.0
         near_right = right is not None and abs(r["x0"] - right) <= 4.0
@@ -906,6 +946,8 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 flush()
                 b = box_at[i]
                 body = [rr["text"].strip() for rr in b["rows"] if rr["text"].strip()]
+                if b["cls"] and body and body[0] == b["title"]:
+                    body = body[1:]         # 顶栏那行已经当标题用了，正文里去掉
                 text = space_cjk_latin(ocr_lib.reflow(body)) if body else ""
                 if b["cls"]:
                     out.append(f'::: {{{b["cls"]} title="{space_cjk_latin(b["title"])}"}}\n{text}\n:::\n')
