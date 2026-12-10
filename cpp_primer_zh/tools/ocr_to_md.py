@@ -27,6 +27,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -1085,26 +1086,30 @@ def main():
                 VL["cache"] = {}
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="ocrmd-"))
     _CTX.update(pdf=a.pdf, tmp=tmp, dpi=a.dpi)
-    rows_by_page = {}
-    for p in pages:
-        rows_by_page[p] = ocr_page(a.pdf, p, tmp, a.dpi, cache=a.cache)
-    from PIL import Image
-    png = render(a.pdf, pages[0], tmp, a.dpi)
-    page_h = Image.open(png).height / a.dpi * MM
-    for p in pages:
-        rows_by_page[p] = split_furniture(rows_by_page[p], page_h)
+    try:
+        rows_by_page = {}
+        for p in pages:
+            rows_by_page[p] = ocr_page(a.pdf, p, tmp, a.dpi, cache=a.cache)
+        from PIL import Image
+        png = render(a.pdf, pages[0], tmp, a.dpi)
+        page_h = Image.open(png).height / a.dpi * MM
+        for p in pages:
+            rows_by_page[p] = split_furniture(rows_by_page[p], page_h)
 
-    all_rows = [r for p in pages for r in rows_by_page[p]]
-    metrics = {p: body_metrics(rows_by_page[p]) for p in pages}
-    body_x = median([m[0] for m in metrics.values()])
-    body_h = median([m[1] for m in metrics.values()])
-    for p in pages:
-        # 墨密度基准按页算：不同页的代码/正文比例差别大，用全书中位数会飘
-        page_ink = median([r.get("ink", 0.0) for r in rows_by_page[p]
-                           if r.get("ink") and ascii_ratio(r["text"]) < 0.45])
-        classify(rows_by_page[p], *metrics[p], page_ink)
-        rows_by_page[p] = merge_same_line(rows_by_page[p])
-    md = build_md(pages, rows_by_page, metrics, a.page_offset, dpi=a.dpi)
+        all_rows = [r for p in pages for r in rows_by_page[p]]
+        metrics = {p: body_metrics(rows_by_page[p]) for p in pages}
+        body_x = median([m[0] for m in metrics.values()])
+        body_h = median([m[1] for m in metrics.values()])
+        for p in pages:
+            # 墨密度基准按页算：不同页的代码/正文比例差别大，用全书中位数会飘
+            page_ink = median([r.get("ink", 0.0) for r in rows_by_page[p]
+                               if r.get("ink") and ascii_ratio(r["text"]) < 0.45])
+            classify(rows_by_page[p], *metrics[p], page_ink)
+            rows_by_page[p] = merge_same_line(rows_by_page[p])
+        md = build_md(pages, rows_by_page, metrics, a.page_offset, dpi=a.dpi)
+    finally:
+        # 渲出的整页 PNG 一趟 130MB 左右，跑完就删（失败也删：缓存另有目录）
+        shutil.rmtree(tmp, ignore_errors=True)
 
     if a.out:
         pathlib.Path(a.out).write_text(md)
