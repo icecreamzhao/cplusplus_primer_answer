@@ -640,11 +640,27 @@ def classify(rows, body_x, body_h, ink_med=0.0):
                          re.search(r"[;(){}\[\]=<>+*/#\"]|^\d+/", t) and \
                          (cjk_ratio < 0.35 or t.startswith("//"))
             if looks_code:
+                # 句子收尾的顿号/逗号/句号 = 这是被断开的一行正文（p167 "较大的char类型…提升成
+                # int、unsigned int、"），代码行不会这么收尾
+                if t[-1] in "、，。":
+                    r["kind"] = "indent"
+                    continue
                 r["kind"] = "code"
                 continue
         if r["x0"] > body_x + 2.0:
             r["kind"] = "indent"
     return rows
+
+
+# 代码本体里的全角/异体字符（OCR 常把 - 认成 −、? 认成 ？）：
+# 只改 // 之前的部分，注释里的中文标点必须原样保留
+CODE_FIX = str.maketrans({"−": "-", "？": "?", "，": ",", "；": ";", "：": ":",
+                          "（": "(", "）": ")", "！": "!", "～": "~", "＋": "+"})
+
+
+def fix_code_line(t):
+    head, sep, tail = t.partition("//")
+    return head.translate(CODE_FIX) + sep + tail
 
 
 CAPTION = re.compile(r"^表\s*\d+\.\d+\s*[：:]")
@@ -726,10 +742,14 @@ NOPLAIN = {"Unicode", "UTF-8", "ASCII"}
 
 
 def _cell_md(t):
-    """单元格转 md：标识符加反引号，汉字说明文字保持原样。"""
+    """单元格转 md：标识符加反引号，汉字说明文字保持原样。
+    表达式/运算符单元格必须整格包成行内代码：裸的 ^ 和 _ 会被 LaTeX 当成上下标
+    （表 4.3 的 expr1 ^ expr2 就是这样把整章编译搞挂的）；单元格里的 | 也要转义。"""
     t = t.strip()
     if not t:
         return ""
+    if not re.search(r"[\u4e00-\u9fff]", t) and re.search(r"[\^&|~<>!%=]", t):
+        return "`" + t.replace("|", "\\|") + "`"
     if re.search(r"[\u4e00-\u9fff]", t):          # 含汉字：一格就是"f或F"才拆
         m = re.fullmatch(r"([A-Za-z0-9_]+)\s*或\s*([A-Za-z0-9_]+)", t)
         return f"`{m.group(1)}` 或 `{m.group(2)}`" if m else t
@@ -754,8 +774,10 @@ def _grid_lines(rs, cols):
     return [[c[i] if i < len(c) else None for c in per] for i in range(n)]
 
 
-def _cluster(xs, tol=6.0):
-    """把 x0 聚成列簇，返回 [(left, right)]。"""
+def _cluster(xs, tol=6.0, merge_gap=12.0):
+    """把 x0 聚成列簇，返回 [(left, right)]。
+    表头单元格常右对齐（"用法" 起在 122mm，数据从 113mm 起），按 tol 会多切一列；
+    所以最后再把挨得近（<12mm）的相邻簇并回去。"""
     xs = sorted(xs)
     cl, cur = [], [xs[0]]
     for x in xs[1:]:
@@ -764,7 +786,14 @@ def _cluster(xs, tol=6.0):
         else:
             cl.append(cur); cur = [x]
     cl.append(cur)
-    return [(min(c), max(c)) for c in cl]
+    out = [(min(c), max(c)) for c in cl]
+    merged = [out[0]]
+    for left, right in out[1:]:
+        if left - merged[-1][1] < merge_gap:
+            merged[-1] = (merged[-1][0], right)
+        else:
+            merged.append((left, right))
+    return merged
 
 
 def detect_panels(rows, cap_i, body_x, body_h, ink_med, col_w=76.0):
@@ -887,6 +916,146 @@ def detect_panels(rows, cap_i, body_x, body_h, ink_med, col_w=76.0):
 
 
 
+# ---------------------------------------------------------------- 版面后处理
+
+def is_table_page(rows):
+    """整页都是表格（表 4.4 运算符优先级表跨两页）：每行都窄、按列聚成 3+ 簇、
+    没有通栏句子。按正文处理会把每个单元格输出成一行"代码"，minted 里必然 Overfull。"""
+    if len(rows) < 20:
+        return False
+    narrow = sum(1 for r in rows if r.get("x1", r["x0"]) - r["x0"] < 40)
+    if narrow / len(rows) < 0.9:
+        return False
+    return len(_cluster([r["x0"] for r in rows])) >= 3
+
+
+def is_chapter_opener(rows):
+    """章首页 = "第N章" + "内容" + 本节目录。标题和章内目录由 intro/模板负责，
+    正文从这里开始，所以整页丢掉（否则会变成两个 .sidebar 假框 + 一段 TOC 垃圾）。
+    目录行的点线 OCR 时常只剩一个点，不能按 "..." 数，按"节号开头的行"数。"""
+    if not rows:
+        return False
+    texts = [r["text"].strip() for r in rows]
+    if "内容" not in texts:
+        return False
+    return sum(1 for t in texts if re.match(r"^\d+\.\d+\s*\S", t)) >= 5
+
+
+def reorder_columns(rows, body_x):
+    """双栏页（术语表）重排成「先左栏到底、再右栏到底」。
+    注意有些页是混排：上半页单栏小结、下半页双栏术语表 —— 只重排尾部那段
+    连续窄行，前面的宽行原样保留。"""
+    n = len(rows)
+    if n < 20:
+        return rows
+    widest = max(r.get("x1", r["x0"]) for r in rows) - body_x
+    if widest < 100:
+        return rows
+    narrow = 0.62 * widest
+    k = n
+    while k > 0 and (rows[k - 1].get("x1", rows[k - 1]["x0"]) - rows[k - 1]["x0"]) < narrow:
+        k -= 1
+    block = rows[k:]
+    # 块首常是上一段正文的短尾行、或者"术语表"这个标题本身：退回去按正文处理
+    while block and len(block) > 16 and not (TERM_START.match(block[0]["text"].strip())
+                                             or block[0]["text"].strip() in SPECIAL_HEAD):
+        k += 1
+        block = block[1:]
+    if len(block) < 16:
+        return rows
+    left = [r for r in block if r["x0"] <= body_x + 45]
+    right = [r for r in block if r["x0"] > body_x + 45]
+    if len(left) < 6 or len(right) < 6:
+        return rows
+    left.sort(key=lambda r: (r["y0"], r["x0"]))
+    right.sort(key=lambda r: (r["y0"], r["x0"]))
+    block = left + right
+    for r in block:
+        if r["text"].strip() not in SPECIAL_HEAD:
+            r["gloss"] = True      # 双栏块 = 术语表，按条目输出成列表（标题除外）
+    return rows[:k] + block
+
+
+# 术语表条目：中文术语（english）…；英文侧可能是运算符（>>、—、~），不能只认字母
+TERM_START = re.compile(r"^[^\s（(]{1,24}\s*[（(][A-Za-z_<>\-—+^~|&*=!]")
+
+
+def glossary_items(rows):
+    """双栏块按「中文术语（english）」起条，续行接到当前条目上。
+    最后输出成 - 列表，条目边界比大段糊在一起好改。"""
+    items, cur = [], None
+    for r in rows:
+        t = r["text"].strip()
+        if not t:
+            continue
+        if TERM_START.match(t):
+            if cur:
+                items.append(cur)
+            cur = t
+        elif cur is not None:
+            cur += t
+        else:
+            items.append(t)        # 页首的续行：上一页没写完的条目
+    if cur:
+        items.append(cur)
+    return ["- " + space_cjk_latin(x) + "\n" for x in items]
+
+
+def join_section_titles(rows, body_x):
+    """节标题在书上是「编号在页边 + 标题正文缩进」两行同一高度（4.11 + 类型转换），
+    分开输出会变成 "# 4.11" 加一句跑到正文里的标题。"""
+    out = []
+    i = 0
+    while i < len(rows):
+        r = rows[i]
+        t = r["text"].strip()
+        if (SECNUM.fullmatch(t) and r["x0"] <= body_x + 2.5
+                and i + 1 < len(rows)
+                and abs(rows[i + 1]["y0"] - r["y0"]) < 2.0
+                and rows[i + 1]["x0"] > body_x + 5):
+            merged = dict(r)
+            merged["text"] = f"{t} {rows[i + 1]['text'].strip()}"
+            merged["x1"] = rows[i + 1].get("x1", r.get("x1", r["x0"]))
+            out.append(merged)
+            i += 2
+            continue
+        out.append(r)
+        i += 1
+    return out
+
+
+def escape_stars(text):
+    """正文里的裸 * 必须转义：`int *ptr` 会被 pandoc 当成斜体开头，
+    一路吃到段尾就变成 \\myitalic 参数不完整，整章编不过。**粗体** 不受影响。"""
+    return re.sub(r"(?<!\*)\*(?!\*)", r"\\*", text)
+
+
+def box_body_md(rows):
+    """标注框正文：连续 code 行单独成 ``` 块，其余按段落 reflow。"""
+    parts, buf, code = [], [], []
+
+    def flush_para():
+        if buf:
+            parts.append(escape_stars(space_cjk_latin(ocr_lib.reflow([r["text"].strip() for r in buf]))))
+            buf.clear()
+
+    def flush_code():
+        if code:
+            parts.append("```cpp\n" + "\n".join(fix_code_line(r["text"].rstrip()) for r in code) + "\n```")
+            code.clear()
+
+    for r in rows:
+        if r.get("kind") == "code":
+            flush_para()
+            code.append(r)
+        else:
+            flush_code()
+            buf.append(r)
+    flush_para()
+    flush_code()
+    return "\n\n".join(parts)
+
+
 def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
     """metrics: 每页的 (正文左边距, 行高)。书是双面印刷，左右页版心差 ~4mm，
     必须逐页算——用全书一个值时，少的那一侧的粗体小标题会被当成缩进正文吞掉。"""
@@ -899,13 +1068,21 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
             out.append(f"\n<!-- page {p - page_offset} -->\n")
         if not rows:
             continue
+        gloss = [r for r in rows if r.get("gloss")]
+        if gloss:
+            rows = [r for r in rows if not r.get("gloss")]
+            if carry:                   # 上一页没写完的句子，落在这里
+                out.append(carry + "\n")
+                carry = None
         indent_unit = 7.6          # 本版扫描的代码缩进一级 ≈7.6mm
         code_xs = [r["x0"] for r in rows if r["kind"] == "code"]
         if code_xs:
             base = min(code_xs)
             deltas = [round(x - base, 1) for x in code_xs if x - base > 1.5]
             if deltas:
-                indent_unit = min(deltas)
+                # 缩进单位至少 3mm：OCR 会把某个代码行多切 0.5mm 出来，取 min 会让
+                # 后续行缩进几百个空格，minted 一行撑爆整页（Overfull 200pt）
+                indent_unit = max(3.0, min(deltas))
 
         table_rows = set()
         for k, r in enumerate(rows):
@@ -939,17 +1116,23 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 out.append("```cpp\n" + "\n".join(code) + "\n```\n")
                 code = []
             if para:
-                out.append(space_cjk_latin(ocr_lib.reflow(para)) + "\n")
+                out.append(escape_stars(space_cjk_latin(ocr_lib.reflow(para))) + "\n")
                 para = []
 
         while i < len(rows):
             if i in box_at:
                 flush()
                 b = box_at[i]
-                body = [rr["text"].strip() for rr in b["rows"] if rr["text"].strip()]
-                if b["cls"] and body and body[0] == b["title"]:
-                    body = body[1:]         # 顶栏那行已经当标题用了，正文里去掉
-                text = space_cjk_latin(ocr_lib.reflow(body)) if body else ""
+                body = [rr for rr in b["rows"] if rr["text"].strip()]
+                if b["cls"] and body:
+                    t0 = body[0]["text"].strip()
+                    if t0 == b["title"]:
+                        body = body[1:]     # 顶栏那行已经当标题用了，正文里去掉
+                    elif t0.startswith(b["title"]):
+                        body[0] = dict(body[0], text=t0[len(b["title"]):].lstrip())
+                # 框里夹代码的（练习 4.32 的 for 循环）要保住代码块：混进正文的
+                # 裸 * 会被 md2tex 当斜体，直接让这一章编不过
+                text = box_body_md(body)
                 if b["cls"]:
                     out.append(f'::: {{{b["cls"]} title="{space_cjk_latin(b["title"])}"}}\n{text}\n:::\n')
                 else:
@@ -987,8 +1170,8 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
             elif kind == "code":
                 if para:
                     flush()
-                lvl = max(0, round((r["x0"] - min(code_xs)) / indent_unit)) if code_xs else 0
-                code.append("    " * lvl + t.replace("\t", " "))
+                lvl = min(8, max(0, round((r["x0"] - min(code_xs)) / indent_unit))) if code_xs else 0
+                code.append("    " * lvl + fix_code_line(t).replace("\t", " "))
             else:
                 if code:
                     flush()
@@ -1000,6 +1183,8 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
             i += 1
         if code:
             flush()
+        for item in glossary_items(gloss):
+            out.append(item)
         if para:
             joined = ocr_lib.reflow(para)
             if joined and joined[-1] not in "。！？；：”」』…":
@@ -1007,6 +1192,8 @@ def build_md(pages, rows_by_page, metrics, page_offset=None, dpi=400):
                 para = []
             else:
                 flush()
+    if carry:               # 全书最后一页的残句也要吐出来，不能静默丢掉
+        out.append(carry + "\n")
     return "\n".join(x for x in out if x)
 
 
@@ -1095,17 +1282,30 @@ def main():
         page_h = Image.open(png).height / a.dpi * MM
         for p in pages:
             rows_by_page[p] = split_furniture(rows_by_page[p], page_h)
+        # 章首页（第N章 + 内容 + 本节目录）不是正文，整页丢掉
+        openers = [p for p in pages if is_chapter_opener(rows_by_page[p])]
+        for p in openers:
+            rows_by_page[p] = []
 
         all_rows = [r for p in pages for r in rows_by_page[p]]
-        metrics = {p: body_metrics(rows_by_page[p]) for p in pages}
+        metrics = {p: body_metrics(rows_by_page[p]) for p in pages if rows_by_page[p]}
+        if not metrics:
+            raise SystemExit("这些页都是空白页或章首页，没有正文可识别")
         body_x = median([m[0] for m in metrics.values()])
         body_h = median([m[1] for m in metrics.values()])
+        metrics = {p: metrics.get(p, (body_x, body_h)) for p in pages}
         for p in pages:
+            if not rows_by_page[p]:
+                continue
             # 墨密度基准按页算：不同页的代码/正文比例差别大，用全书中位数会飘
             page_ink = median([r.get("ink", 0.0) for r in rows_by_page[p]
                                if r.get("ink") and ascii_ratio(r["text"]) < 0.45])
             classify(rows_by_page[p], *metrics[p], page_ink)
             rows_by_page[p] = merge_same_line(rows_by_page[p])
+            # 节标题的编号和标题文字在同一高度但分成两行，要合起来
+            rows_by_page[p] = join_section_titles(rows_by_page[p], metrics[p][0])
+            # 双栏重排必须放在最后：merge_same_line 会按 y 重排，把分好栏的行搅回交错
+            rows_by_page[p] = reorder_columns(rows_by_page[p], metrics[p][0])
         md = build_md(pages, rows_by_page, metrics, a.page_offset, dpi=a.dpi)
     finally:
         # 渲出的整页 PNG 一趟 130MB 左右，跑完就删（失败也删：缓存另有目录）

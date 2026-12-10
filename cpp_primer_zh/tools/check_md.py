@@ -44,11 +44,50 @@ def split_fences(text):
     return out
 
 
+def mask_code(line):
+    """把行内代码整段换成等长的 SENT，长度不变，括号下标才不会错位。"""
+    return re.sub(r"`[^`]*`", lambda m: SENT * len(m.group(0)), line)
+
+
+def fix_brackets(text):
+    """把括号宽度统一成规则：括号里是中文用全角，是英文/代码用半角。
+    只改能配对的（多余的/未闭合的不动），返回 (新文本, 改动数)。"""
+    lines = text.split("\n")
+    in_fence = False
+    changed = 0
+    for li, line in enumerate(lines):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        masked = mask_code(line)
+        chars = list(line)
+        stack = []
+        pairs = []
+        for i, ch in enumerate(masked):
+            if ch in "（(":
+                stack.append((ch, i))
+            elif ch in "）)" and stack:
+                op, oi = stack.pop()
+                pairs.append((oi, i))
+        for oi, ci in pairs:
+            inner = re.sub(r"[（）()]", "", masked[oi + 1:ci])
+            want = "（）" if HAN.search(inner) else "()"
+            if chars[oi] != want[0] or chars[ci] != want[1]:
+                if chars[oi] in "（(" and chars[ci] in "）)":
+                    chars[oi], chars[ci] = want[0], want[1]
+                    changed += 1
+        if "".join(chars) != line:
+            lines[li] = "".join(chars)
+    return "\n".join(lines), changed
+
+
 def check_file(path):
     """返回违规列表 [(行号, 说明, 片段)]。"""
     problems = []
     for lineno, line in split_fences(path.read_text(encoding="utf-8")):
-        masked = re.sub(r"`[^`]*`", SENT, line)
+        masked = mask_code(line)
         stack = []
         for i, ch in enumerate(masked):
             if ch in "（(":
@@ -213,7 +252,7 @@ def check_spacing(path):
     for lineno, line in split_fences(path.read_text(encoding="utf-8")):
         if line.startswith("<!--"):
             continue
-        masked = re.sub(r"`[^`]*`", SENT, line)
+        masked = mask_code(line)
         for i in range(len(masked) - 1):
             a, b = masked[i], masked[i + 1]
             if (HAN_RE.match(a) and LAT_RE.match(b)) or (LAT_RE.match(a) and HAN_RE.match(b)):
@@ -223,10 +262,20 @@ def check_spacing(path):
 
 
 def main(argv):
-    files = [pathlib.Path(a) for a in argv[1:]]
+    args = [a for a in argv[1:] if a != "--fix"]
+    fix = "--fix" in argv[1:]
+    files = [pathlib.Path(a) for a in args]
     if not files:
-        print("用法: python3 tools/check_md.py md/*.md")
+        print("用法: python3 tools/check_md.py [--fix] md/*.md")
         return 2
+    if fix:
+        # 括号宽度是纯机械规则（中文↔全角、英文/代码↔半角），OCR 稿先跑一遍能省掉
+        # 上百处人工修改；改完再走下面的检查，剩下的才是真要人看的
+        for f in files:
+            new, n = fix_brackets(f.read_text(encoding="utf-8"))
+            if n:
+                f.write_text(new, encoding="utf-8")
+                print(f"{f}: 修正 {n} 处括号宽度")
     total = 0
     for f in files:
         problems = (check_file(f) + check_code_ascii(f)
